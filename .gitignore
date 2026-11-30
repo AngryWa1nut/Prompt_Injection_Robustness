@@ -1,0 +1,11 @@
+# Local datasets and generated figures, predictions, and metrics.
+/data/
+
+# Temporary nested checkout.
+/Prompt_Injection_Robustness/
+
+# Python and Jupyter files generated locally.
+__pycache__/
+*.py[cod]
+.venv/
+.ipynb_checkpoints/
