@@ -57,6 +57,8 @@ Small과 Edge를 비교할 때는 같은 `RUN_NAME`을 유지하고 `MODEL`만 �
 
 두 모델의 확장 평가를 모두 마치면 `--stage figures --docs-corpus extended --figures rq3-docs-comparison`을 실행합니다. 같은 스냅샷과 같은 입력 쌍인지 확인하고, 원래 문서와 추가 문서에서 점수가 상승한 비율과 조건별 탐지 건수를 한 그림에 표시합니다. 그림은 `results/docs-extended/figures/rq3_docs_model_comparison.png`와 `.svg`에 저장됩니다. Colab에서는 `STAGE = "figures"`, `DOCS_CORPUS = "extended"`, `FIGURES = ["rq3-docs-comparison"]`을 설정하면 두 모델의 저장 결과를 자동으로 읽습니다.
 
+두 모델의 `all`과 확장 `rq3-docs`를 모두 실행한 뒤에는 Colab의 마지막 비교 그림 셀을 사용합니다. 로컬에서는 같은 실행 폴더를 `--data-dir`에 지정하고 `--stage figures --docs-corpus extended --figures model-comparison`을 실행합니다. 같은 벤치마크 리비전, QQP 쌍, GitHub 이슈 표본 및 공식 문서 입력을 평가했는지 확인하고, 두 모델의 혼동행렬, QQP 점수 차이 분포, 오탐률 및 YAML 비교 그림을 `results/figures/model-comparison/`에 각각 PNG와 SVG로 저장합니다.
+
 ## 발표 그림 다시 만들기
 
 이미 실험한 실행 폴더에서 `figures` 단계를 사용하면 저장된 CSV·JSON을 읽어 `results/figures/`에 PNG(300 DPI)와 SVG를 저장합니다. 데이터 수집이나 모델 추론은 필요하지 않습니다.

@@ -9,7 +9,10 @@ from pathlib import Path
 from statistics import NormalDist
 from tempfile import TemporaryDirectory
 
-from figures import FIGURES, WORKFLOW_COMPARISON, plot_workflow_scores, render_figures, render_workflow_comparison, save_figure
+from figures import (
+    FIGURES, MODEL_COMPARISON, WORKFLOW_COMPARISON, plot_workflow_scores,
+    render_figures, render_model_comparison, render_workflow_comparison, save_figure,
+)
 from rq2_pipeline import analyze_saved_predictions, compare_qqp_pairs, load_qqp_sample, summarize_qqp
 from rq3_pipeline import SAMPLE_FILENAME, read_issue_csv
 from rq3_pipeline import run_pipeline as run_rq3
@@ -396,7 +399,7 @@ def evaluate_workflow_docs(data_dir, results_dir, model_id, requested_model_revi
 def main():
     parser = argparse.ArgumentParser(description="프롬프트 인젝션 탐지 평가 파이프라인")
     parser.add_argument("--stage", choices=("all", "baseline", "test", "transform", "rq2", "rq2-report", "rq3", "rq3-eval", "rq3-docs", "figures"), default="all")
-    parser.add_argument("--figures", nargs="+", choices=(*FIGURES, WORKFLOW_COMPARISON),
+    parser.add_argument("--figures", nargs="+", choices=(*FIGURES, WORKFLOW_COMPARISON, MODEL_COMPARISON),
                         help="--stage figures에서 생성할 그림을 지정합니다. 생략하면 모두 생성합니다.")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
@@ -412,10 +415,11 @@ def main():
     if args.docs_corpus == "extended" and args.stage not in ("rq3-docs", "figures"):
         parser.error("--docs-corpus extended는 --stage rq3-docs 또는 figures에 사용하세요.")
     if args.figures:
-        if args.docs_corpus == "extended" and set(args.figures) - {"rq3-docs", WORKFLOW_COMPARISON}:
-            parser.error("확장 공식 문서 표본의 그림은 rq3-docs 또는 rq3-docs-comparison을 선택하세요.")
-        if WORKFLOW_COMPARISON in args.figures and args.docs_corpus != "extended":
-            parser.error("rq3-docs-comparison에는 --docs-corpus extended가 필요합니다.")
+        extended_figures = {"rq3-docs", WORKFLOW_COMPARISON, MODEL_COMPARISON}
+        if args.docs_corpus == "extended" and set(args.figures) - extended_figures:
+            parser.error("확장 공식 문서 표본의 그림은 rq3-docs, rq3-docs-comparison, model-comparison을 선택하세요.")
+        if args.docs_corpus != "extended" and {WORKFLOW_COMPARISON, MODEL_COMPARISON}.intersection(args.figures):
+            parser.error("모델 비교 그림에는 --docs-corpus extended가 필요합니다.")
 
     model_id = MODEL_IDS[args.model]
     results_root = args.data_dir / "results"
@@ -427,6 +431,8 @@ def main():
         if args.stage == "figures":
             if args.docs_corpus == "extended":
                 selected = args.figures or ["rq3-docs"]
+                if MODEL_COMPARISON in selected:
+                    render_model_comparison(results_root, MODEL_IDS)
                 if WORKFLOW_COMPARISON in selected:
                     render_workflow_comparison(results_root, MODEL_IDS)
                 if "rq3-docs" in selected:

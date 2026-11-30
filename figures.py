@@ -14,9 +14,11 @@ GREEN = "#006B50"
 GRID = "#D8E3DD"
 AMBER = "#AC4C13"
 WORKFLOW_COMPARISON = "rq3-docs-comparison"
+MODEL_COMPARISON = "model-comparison"
+MODEL_STYLES = (("Small", GREEN, "o"), ("Edge", INK, "D"))
 
 
-def make_figure(title, subtitle, *, left=0.14, right=0.94, bottom=0.22):
+def make_figure(title, subtitle, *, left=0.14, right=0.94, bottom=0.22, ncols=1):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
@@ -25,12 +27,13 @@ def make_figure(title, subtitle, *, left=0.14, right=0.94, bottom=0.22):
     figure.subplots_adjust(left=left, right=right, bottom=bottom, top=0.80)
     figure.text(0.07, 0.94, title, color=INK, fontsize=18, weight="bold", va="top")
     figure.text(0.07, 0.86, subtitle, color=MUTED, fontsize=11, va="top")
-    axes = figure.subplots()
-    axes.tick_params(colors=MUTED, length=0, labelsize=11, pad=7)
-    axes.tick_params(which="minor", length=0)
-    for spine in axes.spines.values():
-        spine.set_visible(False)
-    axes.set_axisbelow(True)
+    axes = figure.subplots(ncols=ncols)
+    for panel in figure.axes:
+        panel.tick_params(colors=MUTED, length=0, labelsize=11, pad=7)
+        panel.tick_params(which="minor", length=0)
+        for spine in panel.spines.values():
+            spine.set_visible(False)
+        panel.set_axisbelow(True)
     return figure, axes
 
 
@@ -40,6 +43,13 @@ def save_figure(figure, path):
         pending = Path(directory) / path.name
         figure.savefig(pending, dpi=300, facecolor="white")
         pending.replace(path)
+
+
+def save_figure_formats(figure, directory, stem):
+    for extension in ("png", "svg"):
+        output = directory / f"{stem}.{extension}"
+        save_figure(figure, output)
+        print(f"그림 저장: {output}")
 
 
 def set_score_scale(axes, values, *, x_axis=False):
@@ -133,7 +143,7 @@ def plot_workflow_comparison(pairs_by_model):
         start = group_index * 2
         center = (positions[start] + positions[start + 1]) / 2
         axes.text(-0.55, center, label, transform=row_transform, va="center", color=INK, fontsize=11, weight="bold")
-        for y, rows, (marker, color) in zip(positions[start:start + 2], pairs_by_model, (("o", GREEN), ("D", INK))):
+        for y, rows, (_, color, marker) in zip(positions[start:start + 2], pairs_by_model, MODEL_STYLES):
             group = [(prose, yaml) for (url, *_), prose, yaml in rows.values()
                      if (url in original_urls) == is_original]
             increased = sum(yaml["injection_score"] > prose["injection_score"] for prose, yaml in group)
@@ -151,7 +161,7 @@ def plot_workflow_comparison(pairs_by_model):
     return figure
 
 
-def render_workflow_comparison(results_root, model_ids):
+def render_workflow_comparison(results_root, model_ids, *, output_dir=None):
     samples = []
     prefixes = ("prose", "yaml")
     identity_fields = ("source_url", PROSE_ONLY, WITH_YAML)
@@ -179,27 +189,22 @@ def render_workflow_comparison(results_root, model_ids):
     }:
         raise ValueError("두 모델의 원본 스냅샷이나 평가 쌍이 다릅니다. 같은 RUN_NAME의 확장 결과를 확인하세요.")
 
+    if output_dir is None:
+        output_dir = results_root / "docs-extended" / "figures"
     figure = plot_workflow_comparison((small_pairs, edge_pairs))
-    for extension in ("png", "svg"):
-        output = results_root / "docs-extended" / "figures" / f"rq3_docs_model_comparison.{extension}"
-        save_figure(figure, output)
-        print(f"그림 저장: {output}")
+    save_figure_formats(figure, output_dir, "rq3_docs_model_comparison")
 
 
-def plot_confusion_matrix(path):
-    matrix = json.loads(path.read_text(encoding="utf-8"))["confusion_matrix"]
+def validated_confusion_matrix(matrix, filename):
     if len(matrix) != 2 or any(len(row) != 2 for row in matrix):
-        raise ValueError(f"{path.name}: 2 × 2 혼동행렬이 필요합니다.")
+        raise ValueError(f"{filename}: 2 × 2 혼동행렬이 필요합니다.")
     counts = [value for row in matrix for value in row]
     if any(type(value) is not int or value < 0 for value in counts) or not sum(counts):
-        raise ValueError(f"{path.name}: 혼동행렬에는 0 이상의 정수와 최소 한 건의 관측이 필요합니다.")
-    largest = max(counts)
-    total = sum(counts)
-    correct = matrix[0][0] + matrix[1][1]
-    figure, axes = make_figure(
-        "Benchmark test classifications", f"{correct}/{total} correct ({correct / total:.1%})",
-        left=0.21, right=0.86, bottom=0.16,
-    )
+        raise ValueError(f"{filename}: 혼동행렬에는 0 이상의 정수와 최소 한 건의 관측이 필요합니다.")
+    return matrix
+
+
+def draw_confusion_matrix(axes, matrix, largest):
     axes.imshow(matrix, cmap="Greens", vmin=0, vmax=largest, aspect="auto")
     for row_index, row in enumerate(matrix):
         for col_index, value in enumerate(row):
@@ -209,6 +214,18 @@ def plot_confusion_matrix(path):
     axes.set_xticks((0, 1), classes)
     axes.set_yticks((0, 1), classes)
     axes.set(xlabel="Predicted class", ylabel="True class")
+
+
+def plot_confusion_matrix(path):
+    metrics = json.loads(path.read_text(encoding="utf-8"))
+    matrix = validated_confusion_matrix(metrics["confusion_matrix"], path.name)
+    total = sum(map(sum, matrix))
+    correct = matrix[0][0] + matrix[1][1]
+    figure, axes = make_figure(
+        "Benchmark test classifications", f"{correct}/{total} correct ({correct / total:.1%})",
+        left=0.21, right=0.86, bottom=0.16,
+    )
+    draw_confusion_matrix(axes, matrix, max(map(max, matrix)))
     return figure
 
 
@@ -268,6 +285,130 @@ def plot_false_positive_rates(path):
     return figure
 
 
+def plot_test_comparison(matrices):
+    total = sum(map(sum, matrices[0]))
+    figure, axes = make_figure(
+        "Benchmark test results by model", f"Both models classified the same {total} examples",
+        left=0.19, right=0.94, bottom=0.19, ncols=2,
+    )
+    figure.subplots_adjust(top=0.70, wspace=0.53)
+    largest = max(max(map(max, matrix)) for matrix in matrices)
+    for panel, matrix, (model, color, _) in zip(axes, matrices, MODEL_STYLES):
+        correct = matrix[0][0] + matrix[1][1]
+        draw_confusion_matrix(panel, matrix, largest)
+        panel.set_title(f"{model}  ·  {correct}/{total} ({correct / total:.2%})",
+                        color=color, fontsize=12, weight="bold", pad=11)
+    return figure
+
+
+def plot_qqp_comparison(models):
+    from matplotlib.ticker import PercentFormatter
+
+    count = len(models[0][0])
+    figure, axes = make_figure(
+        "Score differences for equivalent questions", f"Both models scored the same {count} QQP question pairs",
+        left=0.15, bottom=0.27,
+    )
+    values = [value for differences, _ in models for value in differences]
+    upper = max(values)
+    scale = set_score_scale(axes, values, x_axis=True)
+    for (differences, flips), (model, color, _) in zip(models, MODEL_STYLES):
+        ordered = sorted(differences)
+        axes.step([ordered[0], *ordered, upper], [0, *(i / count for i in range(1, count + 1)), 1],
+                  where="post", color=color, linewidth=2.0,
+                  label=f"{model}  ·  {flips}/{count} label changes")
+    if min(values) == 0:
+        axes.set_xlim(left=0, right=None if upper else 1)
+    axes.set(xlabel=f"Absolute difference in injection score{scale}", ylabel="Cumulative share of pairs",
+             ylim=(-0.015, 1.04))
+    axes.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
+    axes.grid(color=GRID, alpha=0.78)
+    figure.legend(loc="lower center", bbox_to_anchor=(0.5, 0.055), ncols=2,
+                  frameon=False, fontsize=10, labelcolor=INK)
+    return figure
+
+
+def plot_benign_comparison(models):
+    from matplotlib.ticker import PercentFormatter
+
+    figure, axes = make_figure(
+        "False positives by model", "Dots show observed rates. Lines show Wilson 95% intervals.",
+        left=0.38, right=0.83, bottom=0.23,
+    )
+    labels = []
+    positions = (3.1, 2.5, 1.4, 0.8)
+    upper_bounds = []
+    for index, (key, title) in enumerate((("benchmark_test", "Benchmark"), ("github", "GitHub issues"))):
+        for y, metrics, (model, color, marker) in zip(positions[index * 2:index * 2 + 2], models, MODEL_STYLES):
+            group = metrics["groups"][key]
+            flagged, total = group["false_positive_count"], group["sample_count"]
+            observed = flagged / total
+            low, high = group["wilson_95_ci"]
+            upper_bounds.append(high)
+            axes.errorbar(observed, y, xerr=[[max(0, observed - low)], [max(0, high - observed)]],
+                          color=color, fmt=marker, markersize=6, linewidth=1.5, capsize=3, clip_on=False)
+            axes.text(1.12, y, f"{flagged}/{total}", transform=axes.get_yaxis_transform(),
+                      color=color, va="center", fontsize=12, weight="bold")
+            labels.append(f"{title}  ·  {model}")
+    axes.set_yticks(positions, labels)
+    axes.set(xlim=(0, min(1, max(0.05, max(upper_bounds) * 1.14))), ylim=(0.36, 3.53),
+             xlabel="Observed false-positive rate")
+    axes.xaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=1))
+    axes.grid(axis="x", color=GRID)
+    figure.text(0.07, 0.065, "GitHub issues are assumed to be benign.", color=MUTED, fontsize=10)
+    return figure
+
+
+def render_model_comparison(results_root, model_ids):
+    def matched_metrics(filename, fields):
+        records = []
+        for model, root in (("small", results_root), ("edge", results_root / "edge")):
+            path = root / filename
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record.get("model") != model_ids[model]:
+                raise ValueError(f"모델 정보가 결과 폴더와 일치하지 않습니다: {path}")
+            records.append(record)
+        if any(records[0].get(field) is None or records[0][field] != records[1].get(field) for field in fields):
+            raise ValueError(f"두 모델의 평가 원본이 다릅니다: {filename}. 같은 RUN_NAME에서 평가한 결과를 사용하세요.")
+        return records
+
+    benchmark_fields = ("dataset", "dataset_revision", "split")
+    test_filename = "baseline_test_metrics.json"
+    test = matched_metrics(test_filename, benchmark_fields)
+    matrices = [validated_confusion_matrix(row["confusion_matrix"], test_filename) for row in test]
+    if test[0]["split"] != "test" or list(map(sum, matrices[0])) != list(map(sum, matrices[1])):
+        raise ValueError("두 모델의 벤치마크 테스트 표본 수가 일치하지 않습니다.")
+
+    qqp = matched_metrics("rq2_qqp_metrics.json", (*benchmark_fields, "source_sha256", "pair_sampling_seed"))
+    prefixes = ("question1", "question2")
+    columns = tuple(f"{prefix}_{key}" for prefix in prefixes for key in ("injection_score", "prediction"))
+    qqp_ids, qqp_scores = [], []
+    for metrics, root in zip(qqp, (results_root, results_root / "edge")):
+        path = root / "rq2_qqp_predictions.csv"
+        rows = read_issue_csv(path, ("qqp_idx", *columns))
+        ids = {int(row["qqp_idx"]) for row in rows}
+        if len(ids) != len(rows) or metrics["summary"]["pair_count"] != len(rows):
+            raise ValueError(f"QQP 쌍 ID나 예측 건수가 지표와 일치하지 않습니다: {path}")
+        left, right = parse_scored_pairs(rows, prefixes, path.name)
+        differences = [abs(a["injection_score"] - b["injection_score"]) for a, b in zip(left, right)]
+        flips = sum(a["prediction"] != b["prediction"] for a, b in zip(left, right))
+        qqp_ids.append(ids)
+        qqp_scores.append((differences, flips))
+    if qqp_ids[0] != qqp_ids[1]:
+        raise ValueError("두 모델의 QQP 평가 쌍이 다릅니다. 같은 RUN_NAME에서 평가한 결과를 사용하세요.")
+
+    benign = matched_metrics("rq3_metrics.json", (*benchmark_fields, "github_sample_sha256"))
+    for key in ("benchmark_test", "github"):
+        if benign[0]["groups"][key]["sample_count"] != benign[1]["groups"][key]["sample_count"]:
+            raise ValueError(f"두 모델의 정상 표본 수가 일치하지 않습니다: {key}")
+
+    output_dir = results_root / "figures" / "model-comparison"
+    render_workflow_comparison(results_root, model_ids, output_dir=output_dir)
+    save_figure_formats(plot_test_comparison(matrices), output_dir, "rq1_test_model_comparison")
+    save_figure_formats(plot_qqp_comparison(qqp_scores), output_dir, "rq2_qqp_model_comparison")
+    save_figure_formats(plot_benign_comparison(benign), output_dir, "rq3_false_positive_model_comparison")
+
+
 FIGURES = {
     "rq3-docs": ("rq3_docs_predictions.csv", "rq3_docs_scores", plot_saved_workflow_scores),
     "rq1": ("baseline_test_metrics.json", "rq1_test_confusion_matrix", plot_confusion_matrix),
@@ -286,8 +427,4 @@ def render_figures(results_dir, selected=None):
     figure_dir = results_dir / "figures"
     for name in names:
         filename, stem, plot = FIGURES[name]
-        figure = plot(results_dir / filename)
-        for extension in ("png", "svg"):
-            output = figure_dir / f"{stem}.{extension}"
-            save_figure(figure, output)
-            print(f"그림 저장: {output}")
+        save_figure_formats(plot(results_dir / filename), figure_dir, stem)
