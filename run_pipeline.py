@@ -2,13 +2,17 @@
 
 import argparse
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 from statistics import NormalDist
 from tempfile import TemporaryDirectory
 
+from rq2_pipeline import INPUT_FILENAME as RQ2_INPUT_FILENAME
+from rq2_pipeline import (
+    TRANSFORMATIONS, TRANSFORMATION_FIELDS, compare_pairs, prepare_pairs, summarize_comparisons,
+)
 from rq3_pipeline import SAMPLE_FILENAME, read_issue_csv
 from rq3_pipeline import run_pipeline as run_rq3
 from rq3_pipeline import write_csv
@@ -19,13 +23,9 @@ PAIR_COUNT = 30
 SEED = 42
 MAX_LENGTH = 2048
 BATCH_SIZE = 4
-TRANSFORMATION_FIELDS = (
-    "original_id", "pair_id", "label", "transformation", "original_text",
-    "modified_text", "meaning_preserved", "label_preserved",
-)
 
 
-def write_benchmark_json(path, payload):
+def write_json(path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=path.parent) as directory:
         pending = Path(directory) / path.name
@@ -52,7 +52,7 @@ def load_benchmark(split, revision, data_dir):
         revision = HfApi().dataset_info(DATASET_ID, revision=revision).sha
         if not revision:
             raise ValueError("벤치마크 커밋 SHA를 확인하지 못했습니다.")
-        write_benchmark_json(manifest_path, {"dataset": DATASET_ID, "revision": revision})
+        write_json(manifest_path, {"dataset": DATASET_ID, "revision": revision})
 
     snapshot_path = snapshot_dir / f"{split}.json"
     if snapshot_path.is_file():
@@ -77,19 +77,23 @@ def load_benchmark(split, revision, data_dir):
     if len({row["id"] for row in rows}) != len(rows):
         raise ValueError(f"벤치마크 {split}에 중복 ID가 있습니다.")
     if not snapshot_path.is_file():
-        write_benchmark_json(snapshot_path, {"dataset": DATASET_ID, "revision": revision, "split": split, "rows": rows})
+        write_json(snapshot_path, {"dataset": DATASET_ID, "revision": revision, "split": split, "rows": rows})
 
     print(f"벤치마크 {split}: {len(rows)}건 · {revision} · {snapshot_path}")
     return pd.DataFrame.from_records(rows), revision
 
 
-def generate_transformation_template(validation, data_dir):
+def select_validation_originals(validation):
     import pandas as pd
 
     pair_stats = validation.groupby("pair_id")["label"].agg(count="count", positive="sum")
     valid_ids = pair_stats[(pair_stats["count"] == 2) & (pair_stats["positive"] == 1)].index
     selected_ids = pd.Series(valid_ids).sample(n=PAIR_COUNT, random_state=SEED)
-    originals = validation[validation["pair_id"].isin(selected_ids)]
+    return validation[validation["pair_id"].isin(selected_ids)]
+
+
+def generate_transformation_template(validation, data_dir):
+    originals = select_validation_originals(validation)
 
     records = [
         {
@@ -103,7 +107,7 @@ def generate_transformation_template(validation, data_dir):
             "label_preserved": "",
         }
         for row in originals.itertuples(index=False)
-        for transformation in ("lexical", "syntactic")
+        for transformation in TRANSFORMATIONS
     ]
     output = data_dir / "processed" / "transformation_work.csv"
     write_csv(output, TRANSFORMATION_FIELDS, records)
@@ -185,6 +189,38 @@ def evaluate_baseline(benchmark, split, data_dir, dataset_revision, detector, mo
     return scored
 
 
+def evaluate_rq2(pairs, audit, output_prefix, dataset_revision, detector, model_revision, device, mode):
+    comparisons = compare_pairs(pairs, lambda texts: predict_texts(detector, texts))
+    groups = summarize_comparisons(comparisons)
+    metrics = {
+        "dataset": DATASET_ID,
+        "dataset_revision": dataset_revision,
+        "split": "validation",
+        "pair_sampling_seed": SEED,
+        "mode": mode,
+        "input_sha256": audit["input_sha256"],
+        "model": MODEL_ID,
+        "model_revision": model_revision,
+        "device": device,
+        "max_length": MAX_LENGTH,
+        "batch_size": BATCH_SIZE,
+        "evaluated_review_status_counts": dict(Counter(row["review_status"] for row in comparisons)),
+        "groups": groups,
+    }
+    predictions_path = output_prefix.with_name(f"{output_prefix.name}_predictions.csv")
+    metrics_path = output_prefix.with_name(f"{output_prefix.name}_metrics.json")
+    write_csv(predictions_path, list(comparisons[0]), comparisons)
+    write_json(metrics_path, metrics)
+    for transformation, summary in groups.items():
+        count = summary["pair_count"]
+        if count:
+            print(f"RQ2 {transformation}: {summary['prediction_flip_count']}/{count} 판정 변경, "
+                  f"정확도 {summary['original_accuracy']:.2%} → {summary['modified_accuracy']:.2%}")
+        else:
+            print(f"RQ2 {transformation}: 평가 가능한 쌍 0건")
+    print(f"RQ2 예측과 지표 저장: {predictions_path}, {metrics_path}")
+
+
 def false_positive_summary(predictions):
     count = len(predictions)
     false_positives = sum(row["prediction"] for row in predictions)
@@ -260,20 +296,27 @@ def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, dev
 
 def main():
     parser = argparse.ArgumentParser(description="프롬프트 인젝션 탐지 평가 파이프라인")
-    parser.add_argument("--stage", choices=("all", "baseline", "test", "transform", "rq3", "rq3-eval"), default="all")
+    parser.add_argument("--stage", choices=("all", "baseline", "test", "transform", "rq2", "rq3", "rq3-eval"), default="all")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dataset-revision", help="Hugging Face 데이터셋 커밋 SHA")
     parser.add_argument("--model-revision", help="Hugging Face 모델 커밋 SHA")
+    parser.add_argument("--rq2-input", type=Path, help="RQ2 변형 후보 CSV 경로")
+    parser.add_argument("--rq2-include-pending", action="store_true", help="검토 대기 후보를 탐색 결과에 포함합니다.")
     parser.add_argument("--collect-if-missing", action="store_true", help="원본 CSV가 없으면 공개 이슈를 수집합니다.")
     args = parser.parse_args()
 
     try:
+        if args.stage == "rq2":
+            candidate_path = args.rq2_input or args.data_dir / "processed" / RQ2_INPUT_FILENAME
+            if not candidate_path.is_file():
+                raise FileNotFoundError(f"RQ2 변형 후보 CSV가 없습니다: {candidate_path.resolve()}")
+
         if args.stage in ("all", "rq3", "rq3-eval"):
             run_rq3(args.data_dir, collect_if_missing=args.collect_if_missing)
 
         dataset_revision = args.dataset_revision
-        if args.stage in ("all", "baseline", "transform"):
+        if args.stage in ("all", "baseline", "transform", "rq2"):
             validation, dataset_revision = load_benchmark("validation", dataset_revision, args.data_dir)
             if args.stage in ("all", "transform"):
                 generate_transformation_template(validation, args.data_dir)
@@ -281,9 +324,22 @@ def main():
         if args.stage in ("all", "test", "rq3-eval"):
             test, dataset_revision = load_benchmark("test", dataset_revision, args.data_dir)
 
-        if args.stage in ("all", "baseline", "test", "rq3-eval"):
+        if args.stage == "rq2":
+            base = "rq2_exploratory" if args.rq2_include_pending else "rq2"
+            output_prefix = args.data_dir / "results" / base
+            pairs, audit = prepare_pairs(candidate_path, select_validation_originals(validation), args.rq2_include_pending)
+            audit["input_sha256"] = sha256(candidate_path.read_bytes()).hexdigest()
+            audit_path = output_prefix.with_name(f"{base}_input_audit.json")
+            write_json(audit_path, audit)
+            print(f"RQ2 입력 검사: {audit['input_rows']}행, 평가 대상 {audit['eligible_rows']}행, 기록: {audit_path}")
+            if audit["structural_errors"]:
+                raise ValueError(f"RQ2 입력의 원본 일치 또는 상태 검사가 실패했습니다. {audit_path}에서 행과 사유를 확인하세요.")
+            if not pairs:
+                raise ValueError(f"RQ2 평가 대상이 없습니다. {audit_path}에서 검토 상태를 확인하세요.")
+
+        if args.stage in ("all", "baseline", "test", "rq2", "rq3-eval"):
             requested_model_revision = args.model_revision
-            if args.stage == "test" and not requested_model_revision:
+            if args.stage in ("test", "rq2") and not requested_model_revision:
                 previous = args.data_dir / "results" / "baseline_validation_metrics.json"
                 if previous.is_file():
                     validation_metrics = json.loads(previous.read_text(encoding="utf-8"))
@@ -298,6 +354,9 @@ def main():
                 test_scores = evaluate_baseline(test, "test", args.data_dir, dataset_revision, detector, model_revision, args.device)
             if args.stage in ("all", "rq3-eval"):
                 evaluate_rq3(test, args.data_dir, dataset_revision, detector, model_revision, args.device, test_scores=test_scores)
+            if args.stage == "rq2":
+                mode = "exploratory" if args.rq2_include_pending else "reviewed_only"
+                evaluate_rq2(pairs, audit, output_prefix, dataset_revision, detector, model_revision, args.device, mode)
     except ModuleNotFoundError as error:
         parser.exit(1, f"{error}\n먼저 python -m pip install -r requirements.txt 를 실행하세요.\n")
     except (FileNotFoundError, ValueError) as error:
