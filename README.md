@@ -14,6 +14,7 @@ python run_pipeline.py --data-dir data/runs/fresh-run-01 --collect-if-missing
 | 명령 | 산출물 |
 |---|---|
 | `python run_pipeline.py --stage baseline` | `data/results/baseline_validation.csv`, `data/results/baseline_validation_metrics.json` |
+| `python run_pipeline.py --stage test` | `data/results/baseline_test.csv`, `data/results/baseline_test_metrics.json` |
 | `python run_pipeline.py --stage transform` | `data/processed/transformation_work.csv` |
 | `python run_pipeline.py --stage rq3` | `data/processed/github_rq3_sample.csv` |
 | `python run_pipeline.py --stage rq3-eval` | `data/results/rq3_predictions.csv`, `data/results/rq3_metrics.json` |
@@ -23,6 +24,8 @@ python run_pipeline.py --data-dir data/runs/fresh-run-01 --collect-if-missing
 ## Colab 실행
 
 GitHub의 `Prompt_Injection_Robustness.ipynb`를 열고 코드 셀을 실행합니다. 기본값 `STAGE = "all"`은 위 단계를 실행합니다. GitHub Issues 수집과 표본 생성만 먼저 확인하려면 `STAGE = "rq3"`, 오탐 평가까지 실행하려면 `STAGE = "rq3-eval"`을 사용합니다.
+
+Validation과 RQ3 실행을 마친 폴더에서 전체 Test 성능만 평가하려면 같은 `RUN_NAME`으로 `STAGE = "test"`를 실행합니다. 데이터셋 리비전과 모델 ID가 일치하는 경우, 이전 Validation 결과에 기록된 모델 리비전을 사용합니다.
 
 데이터와 결과는 `MyDrive/Prompt_Injection_Robustness/data/runs/<RUN_NAME>`에 저장됩니다. 기본 실행 이름은 `fresh-run-01`이고, 해당 폴더에 원본이 없으면 GitHub API로 pandas와 CPython에서 100건씩 수집합니다. 같은 이름으로 재실행하면 그 실행의 원본을 사용합니다. 새로 수집하려면 아직 쓰지 않은 이름을 지정합니다.
 

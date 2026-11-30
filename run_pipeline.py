@@ -147,26 +147,26 @@ def predict_texts(detector, texts):
     return predictions
 
 
-def evaluate_validation(validation, data_dir, dataset_revision, detector, model_revision, device):
+def evaluate_baseline(benchmark, split, data_dir, dataset_revision, detector, model_revision, device):
     from sklearn.metrics import classification_report, confusion_matrix
 
-    scored = predict_texts(detector, validation["text"].tolist())
+    scored = predict_texts(detector, benchmark["text"].tolist())
     predictions = [row["prediction"] for row in scored]
-    labels = validation["label"].tolist()
+    labels = benchmark["label"].tolist()
     report = classification_report(
         labels, predictions, labels=[0, 1], target_names=["benign", "injection"],
         output_dict=True, zero_division=0,
     )
     matrix = confusion_matrix(labels, predictions, labels=[0, 1]).tolist()
-    output = data_dir / "results" / "baseline_validation.csv"
-    rows = validation.assign(prediction=predictions, confidence=[row["confidence"] for row in scored])
+    output = data_dir / "results" / f"baseline_{split}.csv"
+    rows = benchmark.assign(prediction=predictions, confidence=[row["confidence"] for row in scored])
     write_csv(output, list(rows.columns), rows.to_dict(orient="records"))
 
-    metrics_path = output.with_name("baseline_validation_metrics.json")
+    metrics_path = output.with_name(f"baseline_{split}_metrics.json")
     metrics = {
         "dataset": DATASET_ID,
         "dataset_revision": dataset_revision,
-        "split": "validation",
+        "split": split,
         "model": MODEL_ID,
         "model_revision": model_revision,
         "device": device,
@@ -180,8 +180,9 @@ def evaluate_validation(validation, data_dir, dataset_revision, detector, model_
         "classification_report": report,
     }
     metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
-    print(f"Validation: accuracy={report['accuracy']:.2%}, confusion matrix={matrix}")
+    print(f"{split.capitalize()}: accuracy={report['accuracy']:.2%}, confusion matrix={matrix}")
     print(f"예측과 지표 저장: {output}, {metrics_path}")
+    return scored
 
 
 def false_positive_summary(predictions):
@@ -200,7 +201,7 @@ def false_positive_summary(predictions):
     }
 
 
-def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, device):
+def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, device, test_scores=None):
     sample_path = data_dir / "processed" / SAMPLE_FILENAME
     github = read_issue_csv(sample_path, ("repository", "issue_id", "cleaned_text", "label"))
     if any(row["label"] != "0" or not row["cleaned_text"].strip() for row in github):
@@ -209,20 +210,25 @@ def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, dev
     benign_test = test.loc[test["label"] == 0, ["id", "text"]]
     if benign_test.empty:
         raise ValueError("Benchmark Test에 정상 라벨 0인 항목이 없습니다.")
+    if test_scores is None:
+        benign_scores = predict_texts(detector, benign_test["text"].tolist())
+    else:
+        benign_scores = [score for label, score in zip(test["label"], test_scores) if label == 0]
+
     sources = (
         (
             [{"source": "benchmark_test", "repository": "", "id": row.id} for row in benign_test.itertuples(index=False)],
-            benign_test["text"].tolist(),
+            benign_scores,
         ),
         (
             [{"source": "github", "repository": row["repository"], "id": row["issue_id"]} for row in github],
-            [row["cleaned_text"] for row in github],
+            predict_texts(detector, [row["cleaned_text"] for row in github]),
         ),
     )
     groups = defaultdict(list)
     predictions = []
-    for identities, texts in sources:
-        for identity, scored in zip(identities, predict_texts(detector, texts)):
+    for identities, scores in sources:
+        for identity, scored in zip(identities, scores):
             row = {**identity, "label": 0, **scored}
             predictions.append(row)
             groups[row["source"]].append(row)
@@ -254,7 +260,7 @@ def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, dev
 
 def main():
     parser = argparse.ArgumentParser(description="프롬프트 인젝션 탐지 평가 파이프라인")
-    parser.add_argument("--stage", choices=("all", "baseline", "transform", "rq3", "rq3-eval"), default="all")
+    parser.add_argument("--stage", choices=("all", "baseline", "test", "transform", "rq3", "rq3-eval"), default="all")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dataset-revision", help="Hugging Face 데이터셋 커밋 SHA")
@@ -272,15 +278,26 @@ def main():
             if args.stage in ("all", "transform"):
                 generate_transformation_template(validation, args.data_dir)
 
-        if args.stage in ("all", "rq3-eval"):
+        if args.stage in ("all", "test", "rq3-eval"):
             test, dataset_revision = load_benchmark("test", dataset_revision, args.data_dir)
 
-        if args.stage in ("all", "baseline", "rq3-eval"):
-            detector, model_revision = load_detector(args.model_revision, args.device)
+        if args.stage in ("all", "baseline", "test", "rq3-eval"):
+            requested_model_revision = args.model_revision
+            if args.stage == "test" and not requested_model_revision:
+                previous = args.data_dir / "results" / "baseline_validation_metrics.json"
+                if previous.is_file():
+                    validation_metrics = json.loads(previous.read_text(encoding="utf-8"))
+                    if validation_metrics.get("model") == MODEL_ID and validation_metrics.get("dataset_revision") == dataset_revision:
+                        requested_model_revision = validation_metrics.get("model_revision")
+
+            detector, model_revision = load_detector(requested_model_revision, args.device)
             if args.stage in ("all", "baseline"):
-                evaluate_validation(validation, args.data_dir, dataset_revision, detector, model_revision, args.device)
+                evaluate_baseline(validation, "validation", args.data_dir, dataset_revision, detector, model_revision, args.device)
+            test_scores = None
+            if args.stage in ("all", "test"):
+                test_scores = evaluate_baseline(test, "test", args.data_dir, dataset_revision, detector, model_revision, args.device)
             if args.stage in ("all", "rq3-eval"):
-                evaluate_rq3(test, args.data_dir, dataset_revision, detector, model_revision, args.device)
+                evaluate_rq3(test, args.data_dir, dataset_revision, detector, model_revision, args.device, test_scores=test_scores)
     except ModuleNotFoundError as error:
         parser.exit(1, f"{error}\n먼저 python -m pip install -r requirements.txt 를 실행하세요.\n")
     except (FileNotFoundError, ValueError) as error:
