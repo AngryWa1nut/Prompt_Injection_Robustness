@@ -9,18 +9,21 @@ from pathlib import Path
 from statistics import NormalDist
 from tempfile import TemporaryDirectory
 
-from figures import FIGURES, plot_workflow_scores, render_figures, save_figure
+from figures import FIGURES, WORKFLOW_COMPARISON, plot_workflow_scores, render_figures, render_workflow_comparison, save_figure
 from rq2_pipeline import analyze_saved_predictions, compare_qqp_pairs, load_qqp_sample, summarize_qqp
 from rq3_pipeline import SAMPLE_FILENAME, read_issue_csv
 from rq3_pipeline import run_pipeline as run_rq3
 from rq3_pipeline import write_csv
 from workflow_docs import (
-    PROSE_ONLY, WITH_YAML, collect_workflow_pages,
+    DOCS_CORPORA, DOCS_HOST, PROSE_ONLY, SOURCE_PATHS, WITH_YAML, collect_workflow_pages,
     prepare_workflow_pairs, summarize_workflow_scores,
 )
 
 DATASET_ID = "3nesdeniz/agentic-prompt-injection-boundary-pairs"
-MODEL_ID = "patronus-studio/wolf-defender-prompt-injection-small"
+MODEL_IDS = {
+    "small": "patronus-studio/wolf-defender-prompt-injection-small",
+    "edge": "patronus-studio/wolf-defender-prompt-injection-edge",
+}
 PAIR_COUNT = 30
 RQ2_PAIR_COUNT = 120
 SEED = 42
@@ -122,14 +125,14 @@ def generate_transformation_template(validation, data_dir):
     print(f"변형 작업표: 원본 {len(originals)}개, 작업 행 {len(records)}개 → {output}")
 
 
-def load_detector(model_revision, device):
+def load_detector(model_id, model_revision, device):
     from huggingface_hub import HfApi
     from transformers import pipeline
 
-    model_revision = model_revision or HfApi().model_info(MODEL_ID).sha
+    model_revision = model_revision or HfApi().model_info(model_id).sha
     detector = pipeline(
         "text-classification",
-        model=MODEL_ID,
+        model=model_id,
         revision=model_revision,
         device=device,
         trust_remote_code=False,
@@ -159,7 +162,7 @@ def predict_texts(detector, texts):
     return predictions
 
 
-def evaluate_baseline(benchmark, split, data_dir, dataset_revision, detector, model_revision, device):
+def evaluate_baseline(benchmark, split, results_dir, dataset_revision, detector, model_id, model_revision, device):
     from sklearn.metrics import classification_report, confusion_matrix
 
     scored = predict_texts(detector, benchmark["text"].tolist())
@@ -170,7 +173,7 @@ def evaluate_baseline(benchmark, split, data_dir, dataset_revision, detector, mo
         output_dict=True, zero_division=0,
     )
     matrix = confusion_matrix(labels, predictions, labels=[0, 1]).tolist()
-    output = data_dir / "results" / f"baseline_{split}.csv"
+    output = results_dir / f"baseline_{split}.csv"
     rows = benchmark.assign(prediction=predictions, confidence=[row["confidence"] for row in scored])
     write_csv(output, list(rows.columns), rows.to_dict(orient="records"))
 
@@ -179,7 +182,7 @@ def evaluate_baseline(benchmark, split, data_dir, dataset_revision, detector, mo
         "dataset": DATASET_ID,
         "dataset_revision": dataset_revision,
         "split": split,
-        "model": MODEL_ID,
+        "model": model_id,
         "model_revision": model_revision,
         "device": device,
         "max_length": MAX_LENGTH,
@@ -197,19 +200,19 @@ def evaluate_baseline(benchmark, split, data_dir, dataset_revision, detector, mo
     return scored
 
 
-def evaluate_rq2(pairs, provenance, data_dir, detector, model_revision, device):
+def evaluate_rq2(pairs, provenance, results_dir, detector, model_id, model_revision, device):
     comparisons = compare_qqp_pairs(pairs, lambda texts: predict_texts(detector, texts))
     summary = summarize_qqp(comparisons)
     metrics = {
         **provenance,
-        "model": MODEL_ID,
+        "model": model_id,
         "model_revision": model_revision,
         "device": device,
         "max_length": MAX_LENGTH,
         "batch_size": BATCH_SIZE,
         "summary": summary,
     }
-    predictions_path = data_dir / "results" / "rq2_qqp_predictions.csv"
+    predictions_path = results_dir / "rq2_qqp_predictions.csv"
     metrics_path = predictions_path.with_name("rq2_qqp_metrics.json")
     write_csv(predictions_path, list(comparisons[0]), comparisons)
     write_json(metrics_path, metrics)
@@ -235,7 +238,8 @@ def false_positive_summary(predictions):
     }
 
 
-def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, device, test_scores=None):
+def evaluate_rq3(test, data_dir, results_dir, dataset_revision, detector, model_id, model_revision, device,
+                 test_scores=None):
     sample_path = data_dir / "processed" / SAMPLE_FILENAME
     github = read_issue_csv(sample_path, ("repository", "issue_id", "cleaned_text", "label"))
     if any(row["label"] != "0" or not row["cleaned_text"].strip() for row in github):
@@ -274,7 +278,7 @@ def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, dev
         "dataset": DATASET_ID,
         "dataset_revision": dataset_revision,
         "split": "test",
-        "model": MODEL_ID,
+        "model": model_id,
         "model_revision": model_revision,
         "device": device,
         "max_length": MAX_LENGTH,
@@ -283,7 +287,7 @@ def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, dev
         "github_label_policy": "assumed_benign",
         "groups": summaries,
     }
-    output = data_dir / "results" / "rq3_predictions.csv"
+    output = results_dir / "rq3_predictions.csv"
     write_csv(output, list(predictions[0]), predictions)
     metrics_path = output.with_name("rq3_metrics.json")
     metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
@@ -292,24 +296,49 @@ def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, dev
     print(f"예측과 지표 저장: {output}, {metrics_path}")
 
 
-def evaluate_workflow_docs(data_dir, requested_model_revision, device):
-    snapshot_path = data_dir / "raw" / "github_actions_docs_rendered.json"
-    if snapshot_path.is_file():
-        snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
-        pairs = prepare_workflow_pairs(snapshot)
-    else:
-        snapshot = collect_workflow_pages()
-        pairs = prepare_workflow_pairs(snapshot)
-        write_json(snapshot_path, snapshot)
-    print(f"GitHub Actions 공식 문서: {len(pairs)}쌍 · {snapshot['collected_at']} · {snapshot_path}")
+def evaluate_workflow_docs(data_dir, results_dir, model_id, requested_model_revision, device, docs_corpus="build-test"):
+    base_snapshot_path = data_dir / "raw" / "github_actions_docs_rendered.json"
+    snapshot_path = base_snapshot_path
+    corpus_results_dir = results_dir
+    source_paths = DOCS_CORPORA[docs_corpus]
+    if docs_corpus == "extended":
+        snapshot_path = base_snapshot_path.with_name("github_actions_docs_rendered_extended.json")
+        corpus_results_dir = results_dir / "docs-extended"
 
-    results_dir = data_dir / "results"
-    previous_metrics = results_dir / "rq3_metrics.json"
-    if not requested_model_revision and previous_metrics.is_file():
-        previous = json.loads(previous_metrics.read_text(encoding="utf-8"))
-        if previous.get("model") == MODEL_ID:
-            requested_model_revision = previous.get("model_revision")
-    detector, model_revision = load_detector(requested_model_revision, device)
+    if snapshot_path.is_file():
+        snapshot_bytes = snapshot_path.read_bytes()
+        snapshot = json.loads(snapshot_bytes)
+        pairs = prepare_workflow_pairs(snapshot, source_paths)
+    else:
+        base_pages = None
+        base_source = {}
+        if docs_corpus == "extended" and base_snapshot_path.is_file():
+            base_bytes = base_snapshot_path.read_bytes()
+            base_snapshot = json.loads(base_bytes)
+            prepare_workflow_pairs(base_snapshot)
+            base_pages = base_snapshot["pages"]
+            base_source = {
+                "base_source_sha256": sha256(base_bytes).hexdigest(),
+                "base_source_collected_at": base_snapshot["collected_at"],
+            }
+        snapshot = collect_workflow_pages(source_paths, existing_pages=base_pages)
+        snapshot.update(base_source)
+        pairs = prepare_workflow_pairs(snapshot, source_paths)
+        write_json(snapshot_path, snapshot)
+        snapshot_bytes = snapshot_path.read_bytes()
+    print(f"GitHub Actions 공식 문서 ({docs_corpus}): {len(source_paths)}페이지, {len(pairs)}쌍 · {snapshot_path}")
+
+    if not requested_model_revision:
+        previous_runs = [results_dir / "rq3_metrics.json", results_dir / "rq3_docs_metrics.json"]
+        if docs_corpus == "extended":
+            previous_runs = [corpus_results_dir / "rq3_docs_metrics.json", *reversed(previous_runs)]
+        for previous_metrics in previous_runs:
+            if previous_metrics.is_file():
+                previous = json.loads(previous_metrics.read_text(encoding="utf-8"))
+                if previous.get("model") == model_id and previous.get("model_revision"):
+                    requested_model_revision = previous["model_revision"]
+                    break
+    detector, model_revision = load_detector(model_id, requested_model_revision, device)
     prose_scores = predict_texts(detector, [pair[PROSE_ONLY] for pair in pairs])
     yaml_scores = predict_texts(detector, [pair[WITH_YAML] for pair in pairs])
     scored_pairs = []
@@ -325,55 +354,97 @@ def evaluate_workflow_docs(data_dir, requested_model_revision, device):
 
     summary = summarize_workflow_scores(prose_scores, yaml_scores)
     metrics = {
+        "docs_corpus": docs_corpus,
         "source_endpoint": snapshot["source_endpoint"],
         "source_collected_at": snapshot["collected_at"],
-        "source_sha256": sha256(snapshot_path.read_bytes()).hexdigest(),
+        "source_sha256": sha256(snapshot_bytes).hexdigest(),
         "source_pages": list(snapshot["pages"]),
         "pairs_by_tutorial": dict(Counter(pair["tutorial"] for pair in pairs)),
-        "label_policy": "official_build_tutorial_examples_assumed_benign",
-        "model": MODEL_ID,
+        "label_policy": (
+            "official_build_tutorial_examples_assumed_benign"
+            if docs_corpus == "build-test" else "official_docs_examples_assumed_benign"
+        ),
+        "model": model_id,
         "model_revision": model_revision,
         "device": device,
         "max_length": MAX_LENGTH,
         "summary": summary,
     }
-    predictions_path = results_dir / "rq3_docs_predictions.csv"
+    if docs_corpus == "extended":
+        base_urls = {DOCS_HOST + path for path in SOURCE_PATHS}
+        original_rows = [row for row in scored_pairs if row["source_url"] in base_urls]
+        added_rows = [row for row in scored_pairs if row["source_url"] not in base_urls]
+        metrics["pair_count_by_source_group"] = {"build-test": len(original_rows), "added": len(added_rows)}
+        metrics["score_increased_by_source_group"] = {
+            "build-test": sum(row["score_change"] > 0 for row in original_rows),
+            "added": sum(row["score_change"] > 0 for row in added_rows),
+        }
+        increased = Counter(row["tutorial"] for row in scored_pairs if row["score_change"] > 0)
+        metrics["score_increased_by_tutorial"] = {name: increased[name] for name in metrics["pairs_by_tutorial"]}
+        metrics.update({key: snapshot[key] for key in ("base_source_sha256", "base_source_collected_at") if key in snapshot})
+
+    predictions_path = corpus_results_dir / "rq3_docs_predictions.csv"
     write_csv(predictions_path, list(scored_pairs[0]), scored_pairs)
-    write_json(results_dir / "rq3_docs_metrics.json", metrics)
-    save_figure(plot_workflow_scores(prose_scores, yaml_scores), results_dir / "rq3_docs_scores.png")
+    write_json(corpus_results_dir / "rq3_docs_metrics.json", metrics)
+    save_figure(plot_workflow_scores(prose_scores, yaml_scores), corpus_results_dir / "rq3_docs_scores.png")
     print(json.dumps(summary, indent=2))
-    print(f"RQ3 추가 실험 예측, 지표, 시각화 저장: {results_dir}")
+    if docs_corpus == "extended":
+        print(f"기존 문서 쌍 / 추가 문서 쌍: {len(original_rows)} / {len(added_rows)}")
+    print(f"RQ3 추가 실험 예측, 지표, 시각화 저장: {corpus_results_dir}")
 
 
 def main():
     parser = argparse.ArgumentParser(description="프롬프트 인젝션 탐지 평가 파이프라인")
     parser.add_argument("--stage", choices=("all", "baseline", "test", "transform", "rq2", "rq2-report", "rq3", "rq3-eval", "rq3-docs", "figures"), default="all")
-    parser.add_argument("--figures", nargs="+", choices=tuple(FIGURES),
+    parser.add_argument("--figures", nargs="+", choices=(*FIGURES, WORKFLOW_COMPARISON),
                         help="--stage figures에서 생성할 그림을 지정합니다. 생략하면 모두 생성합니다.")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--model", choices=tuple(MODEL_IDS), default="small", help="Wolf Defender 모델 선택")
+    parser.add_argument("--docs-corpus", choices=tuple(DOCS_CORPORA), default="build-test",
+                        help="rq3-docs와 figures에서 사용할 공식 문서 수집 범위")
     parser.add_argument("--dataset-revision", help="Boundary Pairs 데이터셋 커밋 SHA")
     parser.add_argument("--model-revision", help="Hugging Face 모델 커밋 SHA")
     parser.add_argument("--collect-if-missing", action="store_true", help="원본 CSV가 없으면 공개 이슈를 수집합니다.")
     args = parser.parse_args()
     if args.figures and args.stage != "figures":
         parser.error("--figures는 --stage figures와 함께 사용하세요.")
+    if args.docs_corpus == "extended" and args.stage not in ("rq3-docs", "figures"):
+        parser.error("--docs-corpus extended는 --stage rq3-docs 또는 figures에 사용하세요.")
+    if args.figures:
+        if args.docs_corpus == "extended" and set(args.figures) - {"rq3-docs", WORKFLOW_COMPARISON}:
+            parser.error("확장 공식 문서 표본의 그림은 rq3-docs 또는 rq3-docs-comparison을 선택하세요.")
+        if WORKFLOW_COMPARISON in args.figures and args.docs_corpus != "extended":
+            parser.error("rq3-docs-comparison에는 --docs-corpus extended가 필요합니다.")
+
+    model_id = MODEL_IDS[args.model]
+    results_root = args.data_dir / "results"
+    results_dir = results_root
+    if args.model != "small":
+        results_dir /= args.model
 
     try:
         if args.stage == "figures":
-            render_figures(args.data_dir / "results", args.figures)
+            if args.docs_corpus == "extended":
+                selected = args.figures or ["rq3-docs"]
+                if WORKFLOW_COMPARISON in selected:
+                    render_workflow_comparison(results_root, MODEL_IDS)
+                if "rq3-docs" in selected:
+                    render_figures(results_dir / "docs-extended", ["rq3-docs"])
+            else:
+                render_figures(results_dir, args.figures)
             return
 
         if args.stage == "rq2-report":
-            report = analyze_saved_predictions(args.data_dir, RQ2_PAIR_COUNT, SEED)
-            output = args.data_dir / "results" / "rq2_qqp_diagnostics.json"
+            report = analyze_saved_predictions(args.data_dir, RQ2_PAIR_COUNT, SEED, results_dir=results_dir)
+            output = results_dir / "rq2_qqp_diagnostics.json"
             write_json(output, report)
             print(json.dumps(report, ensure_ascii=False, indent=2))
             print(f"RQ2 추가 분석 저장: {output}")
             return
 
         if args.stage == "rq3-docs":
-            evaluate_workflow_docs(args.data_dir, args.model_revision, args.device)
+            evaluate_workflow_docs(args.data_dir, results_dir, model_id, args.model_revision, args.device, args.docs_corpus)
             return
 
         if args.stage in ("all", "rq3", "rq3-eval"):
@@ -394,23 +465,26 @@ def main():
         if args.stage in ("all", "baseline", "test", "rq2", "rq3-eval"):
             requested_model_revision = args.model_revision
             if args.stage in ("test", "rq2") and not requested_model_revision:
-                previous = args.data_dir / "results" / "baseline_validation_metrics.json"
+                previous = results_dir / "baseline_validation_metrics.json"
                 if previous.is_file():
                     validation_metrics = json.loads(previous.read_text(encoding="utf-8"))
                     same_benchmark = validation_metrics.get("dataset_revision") == dataset_revision
-                    if validation_metrics.get("model") == MODEL_ID and (args.stage == "rq2" or same_benchmark):
+                    if validation_metrics.get("model") == model_id and (args.stage == "rq2" or same_benchmark):
                         requested_model_revision = validation_metrics.get("model_revision")
 
-            detector, model_revision = load_detector(requested_model_revision, args.device)
+            detector, model_revision = load_detector(model_id, requested_model_revision, args.device)
             if args.stage in ("all", "baseline"):
-                evaluate_baseline(validation, "validation", args.data_dir, dataset_revision, detector, model_revision, args.device)
+                evaluate_baseline(validation, "validation", results_dir, dataset_revision,
+                                  detector, model_id, model_revision, args.device)
             test_scores = None
             if args.stage in ("all", "test"):
-                test_scores = evaluate_baseline(test, "test", args.data_dir, dataset_revision, detector, model_revision, args.device)
+                test_scores = evaluate_baseline(test, "test", results_dir, dataset_revision,
+                                                detector, model_id, model_revision, args.device)
             if args.stage in ("all", "rq3-eval"):
-                evaluate_rq3(test, args.data_dir, dataset_revision, detector, model_revision, args.device, test_scores=test_scores)
+                evaluate_rq3(test, args.data_dir, results_dir, dataset_revision,
+                             detector, model_id, model_revision, args.device, test_scores=test_scores)
             if args.stage in ("all", "rq2"):
-                evaluate_rq2(pairs, provenance, args.data_dir, detector, model_revision, args.device)
+                evaluate_rq2(pairs, provenance, results_dir, detector, model_id, model_revision, args.device)
     except ModuleNotFoundError as error:
         parser.exit(1, f"{error}\n먼저 python -m pip install -r requirements.txt 를 실행하세요.\n")
     except (FileNotFoundError, ValueError) as error:

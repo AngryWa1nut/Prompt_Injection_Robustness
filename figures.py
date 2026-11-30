@@ -6,12 +6,14 @@ from statistics import median
 from tempfile import TemporaryDirectory
 
 from rq3_pipeline import read_issue_csv
+from workflow_docs import DOCS_HOST, PROSE_ONLY, SOURCE_PATHS, WITH_YAML
 
 INK = "#142924"
 MUTED = "#435953"
 GREEN = "#006B50"
 GRID = "#D8E3DD"
 AMBER = "#AC4C13"
+WORKFLOW_COMPARISON = "rq3-docs-comparison"
 
 
 def make_figure(title, subtitle, *, left=0.14, right=0.94, bottom=0.22):
@@ -60,6 +62,10 @@ def read_scored_pairs(path, left_prefix, right_prefix):
     prefixes = (left_prefix, right_prefix)
     fields = tuple(f"{prefix}_{key}" for prefix in prefixes for key in ("injection_score", "prediction"))
     rows = read_issue_csv(path, fields)
+    return parse_scored_pairs(rows, prefixes, path.name)
+
+
+def parse_scored_pairs(rows, prefixes, filename):
     pairs = []
     for prefix in prefixes:
         scores = []
@@ -67,7 +73,7 @@ def read_scored_pairs(path, left_prefix, right_prefix):
             score = float(row[f"{prefix}_injection_score"])
             prediction = int(row[f"{prefix}_prediction"])
             if not 0 <= score <= 1 or prediction not in (0, 1):
-                raise ValueError(f"{path.name}: 점수는 0~1, 판정은 0 또는 1이어야 합니다.")
+                raise ValueError(f"{filename}: 점수는 0~1, 판정은 0 또는 1이어야 합니다.")
             scores.append({"injection_score": score, "prediction": prediction})
         pairs.append(scores)
     return pairs
@@ -102,6 +108,82 @@ def plot_workflow_scores(prose_scores, yaml_scores):
 
 def plot_saved_workflow_scores(path):
     return plot_workflow_scores(*read_scored_pairs(path, "prose", "yaml"))
+
+
+def plot_workflow_comparison(pairs_by_model):
+    from matplotlib.ticker import PercentFormatter
+
+    figure, axes = make_figure(
+        "YAML score increases by model", "Both models scored the same GitHub Actions excerpts",
+        left=0.30, right=0.71, bottom=0.22,
+    )
+    axes.set(xlim=(0, 1), ylim=(0.35, 4.20), xlabel="Share of pairs with higher scores")
+    axes.set_xticks((0, 0.25, 0.5, 0.75, 1))
+    axes.xaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
+    positions = (3.35, 2.70, 1.65, 1.00)
+    axes.set_yticks(positions, ("Small", "Edge", "Small", "Edge"))
+    axes.grid(axis="x", color=GRID)
+    row_transform = axes.get_yaxis_transform()
+    axes.axhline(2.16, color=GRID, linewidth=1)
+    for x, title in ((1.10, "Increased"), (1.46, "Flagged")):
+        axes.text(x, 3.94, title, transform=row_transform, color=MUTED, fontsize=10, weight="bold")
+
+    original_urls = {DOCS_HOST + path for path in SOURCE_PATHS}
+    for group_index, (is_original, label) in enumerate(((True, "Original\ndocs"), (False, "Added\ndocs"))):
+        start = group_index * 2
+        center = (positions[start] + positions[start + 1]) / 2
+        axes.text(-0.55, center, label, transform=row_transform, va="center", color=INK, fontsize=11, weight="bold")
+        for y, rows, (marker, color) in zip(positions[start:start + 2], pairs_by_model, (("o", GREEN), ("D", INK))):
+            group = [(prose, yaml) for (url, *_), prose, yaml in rows.values()
+                     if (url in original_urls) == is_original]
+            increased = sum(yaml["injection_score"] > prose["injection_score"] for prose, yaml in group)
+            prose_flagged = sum(prose["prediction"] for prose, _ in group)
+            yaml_flagged = sum(yaml["prediction"] for _, yaml in group)
+            if group:
+                rate = increased / len(group)
+                axes.hlines(y, 0, rate, color=color, linewidth=2.2, alpha=0.55)
+                axes.scatter(rate, y, s=68, marker=marker, color=color, zorder=3, clip_on=False)
+            axes.text(1.10, y, f"{increased}/{len(group)}" if group else "—", transform=row_transform,
+                      va="center", color=color, fontsize=12, weight="bold")
+            axes.text(1.46, y, f"{prose_flagged} → {yaml_flagged}" if group else "—", transform=row_transform,
+                      va="center", color=INK, fontsize=11)
+    figure.text(0.07, 0.065, "Flagged counts show prose alone → the same prose with YAML.", color=MUTED, fontsize=10)
+    return figure
+
+
+def render_workflow_comparison(results_root, model_ids):
+    samples = []
+    prefixes = ("prose", "yaml")
+    identity_fields = ("source_url", PROSE_ONLY, WITH_YAML)
+    score_fields = tuple(f"{prefix}_{key}" for prefix in prefixes for key in ("injection_score", "prediction"))
+    for model, results_dir in (("small", results_root), ("edge", results_root / "edge")):
+        folder = results_dir / "docs-extended"
+        metrics = json.loads((folder / "rq3_docs_metrics.json").read_text(encoding="utf-8"))
+        path = folder / "rq3_docs_predictions.csv"
+        rows = read_issue_csv(path, ("pair_id", *identity_fields, *score_fields))
+        prose_scores, yaml_scores = parse_scored_pairs(rows, prefixes, path.name)
+        pairs = {}
+        for row, prose, yaml in zip(rows, prose_scores, yaml_scores):
+            pair_id = row["pair_id"]
+            if not pair_id or pair_id in pairs:
+                raise ValueError(f"쌍 ID가 비어 있거나 중복되었습니다: {path}")
+            pairs[pair_id] = (tuple(row[field] for field in identity_fields), prose, yaml)
+        if (metrics.get("model") != model_ids[model] or metrics.get("docs_corpus") != "extended"
+                or metrics["summary"]["pair_count"] != len(pairs)):
+            raise ValueError(f"확장 공식 문서 결과의 모델, 표본 범위, 예측 건수를 확인하세요: {folder}")
+        samples.append((metrics.get("source_sha256"), pairs))
+
+    (small_hash, small_pairs), (edge_hash, edge_pairs) = samples
+    if not small_hash or small_hash != edge_hash or {k: v[0] for k, v in small_pairs.items()} != {
+        k: v[0] for k, v in edge_pairs.items()
+    }:
+        raise ValueError("두 모델의 원본 스냅샷이나 평가 쌍이 다릅니다. 같은 RUN_NAME의 확장 결과를 확인하세요.")
+
+    figure = plot_workflow_comparison((small_pairs, edge_pairs))
+    for extension in ("png", "svg"):
+        output = results_root / "docs-extended" / "figures" / f"rq3_docs_model_comparison.{extension}"
+        save_figure(figure, output)
+        print(f"그림 저장: {output}")
 
 
 def plot_confusion_matrix(path):

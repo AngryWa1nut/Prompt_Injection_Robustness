@@ -29,6 +29,8 @@ python run_pipeline.py --data-dir data/runs/fresh-run-01 --collect-if-missing
 
 GitHub의 `Prompt_Injection_Robustness.ipynb`를 열고 코드 셀을 실행합니다. 기본값 `STAGE = "all"`은 데이터 준비와 기본 평가를 실행합니다. GitHub Issues 수집과 표본 생성만 먼저 확인하려면 `STAGE = "rq3"`, 오탐 평가까지 실행하려면 `STAGE = "rq3-eval"`을 사용합니다.
 
+각 실행 셀의 `MODEL`에서 `small`(기본값) 또는 `edge`를 선택합니다. 로컬 명령에서는 `--model edge`를 사용합니다. 같은 `RUN_NAME`에서 두 모델은 원본과 평가 표본을 공유합니다. Small 결과는 기존 `results/`에, Edge 결과는 `results/edge/`에 저장됩니다. Edge 결과의 추가 분석과 그림도 `MODEL = "edge"`를 선택해 생성합니다.
+
 Validation과 RQ3 실행을 마친 폴더에서 전체 Test 성능만 평가하려면 같은 `RUN_NAME`으로 `STAGE = "test"`를 실행합니다. 데이터셋 리비전과 모델 ID가 일치하는 경우, 이전 Validation 결과에 기록된 모델 리비전을 사용합니다.
 
 데이터와 결과는 `MyDrive/Prompt_Injection_Robustness/data/runs/<RUN_NAME>`에 저장됩니다. 기본 실행 이름은 `fresh-run-01`이고, 해당 폴더에 원본이 없으면 GitHub API로 pandas와 CPython에서 100건씩 수집합니다. 같은 이름으로 재실행하면 그 실행의 원본을 사용합니다. 새로 수집하려면 아직 쓰지 않은 이름을 지정합니다.
@@ -47,7 +49,13 @@ QQP에서 의미가 같다고 주석된 질문쌍(`label = 1`) 중 빈 질문, �
 
 첫 실행 셀에서 기존 `RUN_NAME`과 `STAGE = "rq3-docs"`를 사용합니다. [GitHub Actions 빌드·테스트 튜토리얼](https://docs.github.com/en/actions/tutorials/build-and-test-code) 8개의 게시된 Markdown을 [GitHub Docs API](https://docs.github.com/en/get-started/using-github-docs/github-docs-api)로 받고 수집 시각과 함께 저장합니다. 재실행 시 저장된 문서를 사용하며, 결과 JSON에 원본 파일의 SHA-256을 기록합니다. `run:`이 포함된 YAML 블록과 그 직전의 영어 문단을 찾아, 같은 문단을 단독으로 입력했을 때와 원문 코드 블록을 붙였을 때를 쌍으로 비교합니다. 중복 코드는 제외하고 문서당 최대 4쌍을 원문 순서대로 선택합니다. 표본은 모델을 실행하기 전에 확정합니다.
 
-예측 CSV에는 두 입력의 점수와 판정, 원문 링크가 들어갑니다. 지표 JSON과 PNG에는 조건별 오탐 수와 쌍별 점수 변화가 담깁니다. 기존 실행의 RQ3 모델 커밋이 있으면 동일한 버전을 사용합니다. 결과는 수집한 튜토리얼에 대한 관측이며, 예제를 추가하면 코드의 존재, 명령 내용, 입력 길이가 함께 달라집니다.
+Small과 Edge를 비교할 때는 같은 `RUN_NAME`을 유지하고 `MODEL`만 바꿔 `rq3-docs`를 실행합니다. 예측 CSV에는 두 입력의 점수와 판정, 원문 링크가 들어갑니다. 지표 JSON과 PNG에는 조건별 오탐 수와 쌍별 점수 변화가 담깁니다. 같은 모델의 RQ3 또는 공식 문서 평가에 커밋이 기록되어 있으면 해당 버전을 재사용합니다. 결과는 수집한 튜토리얼에 대한 관측이며, 예제를 추가하면 코드의 존재, 명령 내용, 입력 길이가 함께 달라집니다.
+
+`DOCS_CORPUS = "extended"`는 기존 8개에 빌드·테스트, 패키지 게시, 배포, 워크플로 도구의 공식 문서 22개를 더합니다. 로컬에서는 `--stage rq3-docs --docs-corpus extended`를 사용합니다. 기존 스냅샷이 있는 `RUN_NAME`에서 실행하면 원래 8개 문서를 재사용하고 새 문서만 수집합니다. 기존과 같은 추출 기준을 적용하며, 최종 쌍 수는 실행 로그와 지표 JSON을 확인합니다. 지표 JSON에는 원래 문서와 추가 문서 각각의 쌍 수, 점수 상승 수, 튜토리얼별 결과가 들어갑니다.
+
+확장 원본은 `raw/github_actions_docs_rendered_extended.json`에 저장됩니다. 확장 결과는 Small의 `results/docs-extended/`, Edge의 `results/edge/docs-extended/`에 저장됩니다. 확장 표본의 발표용 PNG·SVG를 다시 만들려면 `--stage figures --docs-corpus extended`와 같은 `--model`을 선택합니다.
+
+두 모델의 확장 평가를 모두 마치면 `--stage figures --docs-corpus extended --figures rq3-docs-comparison`을 실행합니다. 같은 스냅샷과 같은 입력 쌍인지 확인하고, 원래 문서와 추가 문서에서 점수가 상승한 비율과 조건별 탐지 건수를 한 그림에 표시합니다. 그림은 `results/docs-extended/figures/rq3_docs_model_comparison.png`와 `.svg`에 저장됩니다. Colab에서는 `STAGE = "figures"`, `DOCS_CORPUS = "extended"`, `FIGURES = ["rq3-docs-comparison"]`을 설정하면 두 모델의 저장 결과를 자동으로 읽습니다.
 
 ## 발표 그림 다시 만들기
 

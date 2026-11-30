@@ -110,8 +110,10 @@ def summarize_qqp(comparisons):
     }
 
 
-def analyze_saved_predictions(data_dir, pair_count, seed):
-    prediction_path = data_dir / "results" / "rq2_qqp_predictions.csv"
+def analyze_saved_predictions(data_dir, pair_count, seed, *, results_dir=None):
+    if results_dir is None:
+        results_dir = data_dir / "results"
+    prediction_path = results_dir / "rq2_qqp_predictions.csv"
     fields = (
         "qqp_idx", "question1_prediction", "question2_prediction",
         "question1_injection_score", "question2_injection_score",
