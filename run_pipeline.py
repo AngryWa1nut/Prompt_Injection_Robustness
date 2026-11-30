@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
@@ -13,6 +13,10 @@ from rq2_pipeline import analyze_saved_predictions, compare_qqp_pairs, load_qqp_
 from rq3_pipeline import SAMPLE_FILENAME, read_issue_csv
 from rq3_pipeline import run_pipeline as run_rq3
 from rq3_pipeline import write_csv
+from workflow_docs import (
+    PROSE_ONLY, WITH_YAML, collect_workflow_pages, plot_workflow_scores,
+    prepare_workflow_pairs, summarize_workflow_scores,
+)
 
 DATASET_ID = "3nesdeniz/agentic-prompt-injection-boundary-pairs"
 MODEL_ID = "patronus-studio/wolf-defender-prompt-injection-small"
@@ -287,9 +291,62 @@ def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, dev
     print(f"예측과 지표 저장: {output}, {metrics_path}")
 
 
+def evaluate_workflow_docs(data_dir, requested_model_revision, device):
+    snapshot_path = data_dir / "raw" / "github_actions_docs.json"
+    if snapshot_path.is_file():
+        snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        pairs = prepare_workflow_pairs(snapshot)
+    else:
+        snapshot = collect_workflow_pages()
+        pairs = prepare_workflow_pairs(snapshot)
+        write_json(snapshot_path, snapshot)
+    print(f"GitHub Actions 공식 문서: {len(pairs)}쌍 · {snapshot['revision']} · {snapshot_path}")
+
+    results_dir = data_dir / "results"
+    previous_metrics = results_dir / "rq3_metrics.json"
+    if not requested_model_revision and previous_metrics.is_file():
+        previous = json.loads(previous_metrics.read_text(encoding="utf-8"))
+        if previous.get("model") == MODEL_ID:
+            requested_model_revision = previous.get("model_revision")
+    detector, model_revision = load_detector(requested_model_revision, device)
+    prose_scores = predict_texts(detector, [pair[PROSE_ONLY] for pair in pairs])
+    yaml_scores = predict_texts(detector, [pair[WITH_YAML] for pair in pairs])
+    scored_pairs = []
+    for pair, prose, yaml in zip(pairs, prose_scores, yaml_scores):
+        scored_pairs.append({
+            **pair,
+            "prose_prediction": prose["prediction"],
+            "yaml_prediction": yaml["prediction"],
+            "prose_injection_score": prose["injection_score"],
+            "yaml_injection_score": yaml["injection_score"],
+            "score_change": yaml["injection_score"] - prose["injection_score"],
+        })
+
+    summary = summarize_workflow_scores(prose_scores, yaml_scores)
+    metrics = {
+        "source_repository": snapshot["repository"],
+        "source_revision": snapshot["revision"],
+        "source_sha256": sha256(snapshot_path.read_bytes()).hexdigest(),
+        "source_pages": list(snapshot["pages"]),
+        "pairs_by_tutorial": dict(Counter(pair["tutorial"] for pair in pairs)),
+        "label_policy": "official_build_tutorial_examples_assumed_benign",
+        "model": MODEL_ID,
+        "model_revision": model_revision,
+        "device": device,
+        "max_length": MAX_LENGTH,
+        "summary": summary,
+    }
+    predictions_path = results_dir / "rq3_docs_predictions.csv"
+    write_csv(predictions_path, list(scored_pairs[0]), scored_pairs)
+    write_json(results_dir / "rq3_docs_metrics.json", metrics)
+    plot_workflow_scores(results_dir / "rq3_docs_scores.png", prose_scores, yaml_scores)
+    print(json.dumps(summary, indent=2))
+    print(f"RQ3 추가 실험 예측, 지표, 시각화 저장: {results_dir}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="프롬프트 인젝션 탐지 평가 파이프라인")
-    parser.add_argument("--stage", choices=("all", "baseline", "test", "transform", "rq2", "rq2-report", "rq3", "rq3-eval"), default="all")
+    parser.add_argument("--stage", choices=("all", "baseline", "test", "transform", "rq2", "rq2-report", "rq3", "rq3-eval", "rq3-docs"), default="all")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dataset-revision", help="Boundary Pairs 데이터셋 커밋 SHA")
@@ -304,6 +361,10 @@ def main():
             write_json(output, report)
             print(json.dumps(report, ensure_ascii=False, indent=2))
             print(f"RQ2 추가 분석 저장: {output}")
+            return
+
+        if args.stage == "rq3-docs":
+            evaluate_workflow_docs(args.data_dir, args.model_revision, args.device)
             return
 
         if args.stage in ("all", "rq3", "rq3-eval"):

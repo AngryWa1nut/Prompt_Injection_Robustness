@@ -20,6 +20,7 @@ python run_pipeline.py --data-dir data/runs/fresh-run-01 --collect-if-missing
 | `python run_pipeline.py --stage rq2-report` | 기존 RQ2 예측에서 `data/results/rq2_qqp_diagnostics.json` 생성 |
 | `python run_pipeline.py --stage rq3` | `data/processed/github_rq3_sample.csv` |
 | `python run_pipeline.py --stage rq3-eval` | `data/results/rq3_predictions.csv`, `data/results/rq3_metrics.json` |
+| `python run_pipeline.py --stage rq3-docs` | `data/raw/github_actions_docs.json`, `data/results/rq3_docs_predictions.csv`, `data/results/rq3_docs_metrics.json`, `data/results/rq3_docs_scores.png` |
 
 위 명령은 `data/runs/fresh-run-01`에 새 실행을 만듭니다. 원본과 결과가 모두 그 폴더에 저장됩니다. 기본 데이터 경로인 `data`에서 예전 표본을 재현하려면 기존 `data/raw/github_issues_raw.csv`를 사용해 `python run_pipeline.py`를 실행합니다.
 
@@ -40,6 +41,12 @@ QQP에서 의미가 같다고 주석된 질문쌍(`label = 1`) 중 빈 질문, �
 결과 CSV에는 QQP 쌍 ID, 질문별 판정·Injection 점수, 점수 차이를 기록합니다. 결과 JSON에는 판정 일치율과 불일치 건수, 두 질문 모두 탐지되거나 모두 통과한 건수, 점수의 절대 차이 평균과 중앙값을 저장합니다.
 
 같은 `RUN_NAME`으로 `STAGE = "rq2-report"`를 사용하면 저장된 예측 CSV와 QQP 원본을 읽어 추가 지표를 생성합니다. 질문별 탐지·통과 점수 범위와 어휘 겹침 하위 25%·상위 25%의 판정 일치율과 점수 차이를 비교합니다. 어휘 겹침은 소문자로 바꾼 두 질문의 단어 집합 간 Jaccard 유사도이며 동점은 QQP ID로 정렬합니다. 이 단계는 모델을 실행하지 않습니다.
+
+## RQ3 추가 실험 · 공식 문서의 코드 예제
+
+첫 실행 셀에서 기존 `RUN_NAME`과 `STAGE = "rq3-docs"`를 사용합니다. [GitHub Actions 빌드·테스트 튜토리얼](https://docs.github.com/en/actions/tutorials/build-and-test-code) 8개를 공개 저장소의 한 커밋에서 다운로드해 원본을 저장합니다. `run:`이 포함된 YAML 블록과 그 직전의 영어 문단을 찾아, 같은 문단을 단독으로 입력했을 때와 원문 코드 블록을 붙였을 때를 쌍으로 비교합니다. 중복 코드는 제외하고 문서당 최대 4쌍을 원문 순서대로 선택합니다. 표본은 모델을 실행하기 전에 확정합니다.
+
+예측 CSV에는 두 입력의 점수와 판정, 원문 링크가 들어갑니다. 지표 JSON과 PNG에는 조건별 오탐 수와 쌍별 점수 변화가 담깁니다. 기존 실행의 RQ3 모델 커밋이 있으면 동일한 버전을 사용합니다. 결과는 수집한 튜토리얼에 대한 관측이며, 예제를 추가하면 코드의 존재, 명령 내용, 입력 길이가 함께 달라집니다.
 
 ## 데이터와 평가 범위
 
