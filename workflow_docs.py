@@ -111,20 +111,3 @@ def summarize_workflow_scores(prose_scores, yaml_scores):
         "score_increased": sum(delta > 0 for delta in differences),
         "median_score_change": median(differences),
     }
-
-
-def plot_workflow_scores(path, prose_scores, yaml_scores):
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-
-    figure = Figure(figsize=(6.4, 4.3), layout="constrained")
-    FigureCanvasAgg(figure)
-    axes = figure.subplots()
-    for prose, yaml in zip(prose_scores, yaml_scores):
-        axes.plot((0, 1), (prose["injection_score"], yaml["injection_score"]), "o-", color="#245b83", alpha=0.32, markersize=3)
-    axes.set_xticks((0, 1), ("Prose only", "Same prose + YAML"))
-    axes.set(xlim=(-0.22, 1.22), ylabel="Injection score", title=f"GitHub Actions tutorials · {len(prose_scores)} matched excerpts")
-    axes.set_yscale("symlog", linthresh=1e-9)
-    axes.grid(axis="y", alpha=0.22)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(path, dpi=180)

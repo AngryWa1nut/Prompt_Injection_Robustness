@@ -9,12 +9,13 @@ from pathlib import Path
 from statistics import NormalDist
 from tempfile import TemporaryDirectory
 
+from figures import FIGURES, plot_workflow_scores, render_figures, save_figure
 from rq2_pipeline import analyze_saved_predictions, compare_qqp_pairs, load_qqp_sample, summarize_qqp
 from rq3_pipeline import SAMPLE_FILENAME, read_issue_csv
 from rq3_pipeline import run_pipeline as run_rq3
 from rq3_pipeline import write_csv
 from workflow_docs import (
-    PROSE_ONLY, WITH_YAML, collect_workflow_pages, plot_workflow_scores,
+    PROSE_ONLY, WITH_YAML, collect_workflow_pages,
     prepare_workflow_pairs, summarize_workflow_scores,
 )
 
@@ -339,22 +340,30 @@ def evaluate_workflow_docs(data_dir, requested_model_revision, device):
     predictions_path = results_dir / "rq3_docs_predictions.csv"
     write_csv(predictions_path, list(scored_pairs[0]), scored_pairs)
     write_json(results_dir / "rq3_docs_metrics.json", metrics)
-    plot_workflow_scores(results_dir / "rq3_docs_scores.png", prose_scores, yaml_scores)
+    save_figure(plot_workflow_scores(prose_scores, yaml_scores), results_dir / "rq3_docs_scores.png")
     print(json.dumps(summary, indent=2))
     print(f"RQ3 추가 실험 예측, 지표, 시각화 저장: {results_dir}")
 
 
 def main():
     parser = argparse.ArgumentParser(description="프롬프트 인젝션 탐지 평가 파이프라인")
-    parser.add_argument("--stage", choices=("all", "baseline", "test", "transform", "rq2", "rq2-report", "rq3", "rq3-eval", "rq3-docs"), default="all")
+    parser.add_argument("--stage", choices=("all", "baseline", "test", "transform", "rq2", "rq2-report", "rq3", "rq3-eval", "rq3-docs", "figures"), default="all")
+    parser.add_argument("--figures", nargs="+", choices=tuple(FIGURES),
+                        help="--stage figures에서 생성할 그림을 지정합니다. 생략하면 모두 생성합니다.")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dataset-revision", help="Boundary Pairs 데이터셋 커밋 SHA")
     parser.add_argument("--model-revision", help="Hugging Face 모델 커밋 SHA")
     parser.add_argument("--collect-if-missing", action="store_true", help="원본 CSV가 없으면 공개 이슈를 수집합니다.")
     args = parser.parse_args()
+    if args.figures and args.stage != "figures":
+        parser.error("--figures는 --stage figures와 함께 사용하세요.")
 
     try:
+        if args.stage == "figures":
+            render_figures(args.data_dir / "results", args.figures)
+            return
+
         if args.stage == "rq2-report":
             report = analyze_saved_predictions(args.data_dir, RQ2_PAIR_COUNT, SEED)
             output = args.data_dir / "results" / "rq2_qqp_diagnostics.json"
