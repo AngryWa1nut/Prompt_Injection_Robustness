@@ -292,7 +292,7 @@ def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, dev
 
 
 def evaluate_workflow_docs(data_dir, requested_model_revision, device):
-    snapshot_path = data_dir / "raw" / "github_actions_docs.json"
+    snapshot_path = data_dir / "raw" / "github_actions_docs_rendered.json"
     if snapshot_path.is_file():
         snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
         pairs = prepare_workflow_pairs(snapshot)
@@ -300,7 +300,7 @@ def evaluate_workflow_docs(data_dir, requested_model_revision, device):
         snapshot = collect_workflow_pages()
         pairs = prepare_workflow_pairs(snapshot)
         write_json(snapshot_path, snapshot)
-    print(f"GitHub Actions 공식 문서: {len(pairs)}쌍 · {snapshot['revision']} · {snapshot_path}")
+    print(f"GitHub Actions 공식 문서: {len(pairs)}쌍 · {snapshot['collected_at']} · {snapshot_path}")
 
     results_dir = data_dir / "results"
     previous_metrics = results_dir / "rq3_metrics.json"
@@ -324,8 +324,8 @@ def evaluate_workflow_docs(data_dir, requested_model_revision, device):
 
     summary = summarize_workflow_scores(prose_scores, yaml_scores)
     metrics = {
-        "source_repository": snapshot["repository"],
-        "source_revision": snapshot["revision"],
+        "source_endpoint": snapshot["source_endpoint"],
+        "source_collected_at": snapshot["collected_at"],
         "source_sha256": sha256(snapshot_path.read_bytes()).hexdigest(),
         "source_pages": list(snapshot["pages"]),
         "pairs_by_tutorial": dict(Counter(pair["tutorial"] for pair in pairs)),

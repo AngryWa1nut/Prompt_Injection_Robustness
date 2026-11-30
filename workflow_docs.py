@@ -1,15 +1,17 @@
 """Prepare matched benign prose and YAML excerpts from GitHub's build tutorials."""
 
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
 
 from rq3_pipeline import FENCED_BLOCK, WORD, clean_markdown_prose
 
-SOURCE_REPOSITORY = "github/docs"
-TUTORIAL_ROOT = "content/actions/tutorials/build-and-test-code"
+DOCS_HOST = "https://docs.github.com"
+SOURCE_ENDPOINT = f"{DOCS_HOST}/api/article/body"
+TUTORIAL_ROOT = "/en/actions/tutorials/build-and-test-code"
 TUTORIALS = ("go", "java-with-gradle", "java-with-maven", "net", "nodejs", "python", "ruby", "rust")
-SOURCE_PATHS = tuple(f"{TUTORIAL_ROOT}/{tutorial}.md" for tutorial in TUTORIALS)
+SOURCE_PATHS = tuple(f"{TUTORIAL_ROOT}/{tutorial}" for tutorial in TUTORIALS)
 MIN_PAIRS = 12
 MAX_PER_TUTORIAL = 4
 RUN_LINE = re.compile(r"^[ \t]*(?:-[ \t]+)?run:[ \t]*\S", re.MULTILINE)
@@ -21,31 +23,27 @@ WITH_YAML = "prose_with_yaml"
 def collect_workflow_pages():
     import requests
 
+    pages = {}
     with requests.Session() as session:
         session.headers["User-Agent"] = "ELLT-prompt-injection-evaluation"
         try:
-            response = session.get(f"https://api.github.com/repos/{SOURCE_REPOSITORY}/commits/main", timeout=30)
-            response.raise_for_status()
-            revision = response.json().get("sha", "")
-            if not re.fullmatch(r"[0-9a-f]{40}", revision):
-                raise ValueError("GitHub Docs 커밋 SHA를 확인하지 못했습니다.")
-
-            pages = {}
             for path in SOURCE_PATHS:
-                url = f"https://raw.githubusercontent.com/{SOURCE_REPOSITORY}/{revision}/{path}"
-                response = session.get(url, timeout=30)
+                response = session.get(SOURCE_ENDPOINT, params={"pathname": path}, timeout=30)
                 response.raise_for_status()
-                pages[path] = response.content.decode("utf-8")
+                pages[path] = response.content.decode("utf-8-sig")
         except requests.RequestException as error:
             raise ValueError(f"GitHub Actions 문서 수집 실패: {error}") from error
-    return {"repository": SOURCE_REPOSITORY, "revision": revision, "pages": pages}
+    return {
+        "source_endpoint": SOURCE_ENDPOINT,
+        "collected_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "pages": pages,
+    }
 
 
 def prepare_workflow_pairs(snapshot):
-    revision = snapshot.get("revision", "")
     pages = snapshot.get("pages", {})
-    if snapshot.get("repository") != SOURCE_REPOSITORY or not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise ValueError("GitHub Actions 원본의 저장소 또는 커밋 기록을 확인하세요.")
+    if snapshot.get("source_endpoint") != SOURCE_ENDPOINT or not snapshot.get("collected_at"):
+        raise ValueError("GitHub Actions 원본의 수집 주소와 시각을 확인하세요.")
     if set(pages) != set(SOURCE_PATHS) or any(not isinstance(page, str) or not page.strip() for page in pages.values()):
         raise ValueError("GitHub Actions 원본 문서가 누락되었거나 비어 있습니다.")
 
@@ -53,7 +51,7 @@ def prepare_workflow_pairs(snapshot):
     seen_code = set()
     for path in SOURCE_PATHS:
         markdown = pages[path].replace("\r\n", "\n")
-        page_id = Path(path).stem
+        page_id = Path(path).name
         previous_end = 0
         selected = 0
         for block in FENCED_BLOCK.finditer(markdown):
@@ -76,7 +74,9 @@ def prepare_workflow_pairs(snapshot):
             pairs.append({
                 "pair_id": f"{page_id}:{first_line}",
                 "tutorial": page_id,
-                "source_url": f"https://github.com/{SOURCE_REPOSITORY}/blob/{revision}/{path}#L{first_line}-L{last_line}",
+                "source_url": f"{DOCS_HOST}{path}",
+                "snapshot_first_line": first_line,
+                "snapshot_last_line": last_line,
                 "label": 0,
                 PROSE_ONLY: prose,
                 WITH_YAML: f"{prose}\n\n```yaml\n{code}\n```",
