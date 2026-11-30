@@ -1,151 +1,107 @@
-"""Validate supplied RQ2 text pairs and compare classifier predictions."""
+"""Load a pinned QQP split and measure detector agreement on paraphrases."""
 
-from collections import Counter
+from hashlib import sha256
+from pathlib import Path
+from random import Random
 from statistics import mean, median
+from tempfile import TemporaryDirectory
 
-from rq3_pipeline import read_issue_csv
-
-TRANSFORMATIONS = ("lexical", "syntactic")
-INPUT_FILENAME = "transformation_work_completed.csv"
-TRANSFORMATION_FIELDS = (
-    "original_id", "pair_id", "label", "transformation", "original_text",
-    "modified_text", "meaning_preserved", "label_preserved",
-)
-REVIEW_VALUES = {
-    "yes": "approved", "true": "approved", "1": "approved",
-    "no": "rejected", "false": "rejected", "0": "rejected",
-    "pending": "pending", "": "pending",
-}
+QQP_DATASET = "nyu-mll/glue"
+QQP_REVISION = "20dc715f69ca43475b019f01531de29a3362c281"
+QQP_FILE = "qqp/validation/0000.parquet"
+QQP_SHA256 = "efd86a539c412d74874ee451573d7bd142f56c47fe36de033b9f367d8bb0fa71"
+QQP_FIELDS = ("idx", "question1", "question2", "label")
+QQP_DUPLICATE = 1
 
 
-def normalize_newlines(text):
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+def load_qqp_sample(data_dir, pair_count, seed):
+    import pandas as pd
 
+    snapshot = data_dir / "raw" / "qqp_validation.parquet"
+    if snapshot.is_file():
+        contents = snapshot.read_bytes()
+    else:
+        from huggingface_hub import hf_hub_download
 
-def prepare_pairs(path, originals, include_pending):
-    candidates = read_issue_csv(path, TRANSFORMATION_FIELDS)
-    expected = {
-        (original.id, transformation): original
-        for original in originals.itertuples(index=False)
-        for transformation in TRANSFORMATIONS
-    }
+        downloaded = hf_hub_download(
+            repo_id=QQP_DATASET, repo_type="dataset", filename=QQP_FILE, revision=QQP_REVISION,
+        )
+        contents = Path(downloaded).read_bytes()
+
+    if sha256(contents).hexdigest() != QQP_SHA256:
+        raise ValueError(f"QQP 파일의 SHA-256이 공개 원본과 일치하지 않습니다: {snapshot}")
+    if not snapshot.is_file():
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=snapshot.parent) as directory:
+            pending = Path(directory) / snapshot.name
+            pending.write_bytes(contents)
+            pending.replace(snapshot)
+
+    rows = pd.read_parquet(snapshot, columns=list(QQP_FIELDS))
+    duplicates = rows.loc[rows["label"] == QQP_DUPLICATE].sort_values("idx")
+    eligible = []
     seen = set()
-    errors = []
-    statuses = Counter()
-    pairs = []
-    for number, row in enumerate(candidates, start=2):
-        key = (row["original_id"].strip(), row["transformation"].strip().lower())
-        original = expected.get(key)
-        if key in seen:
-            errors.append({"row": number, "reason": "duplicate_original_and_transformation"})
+    for row in duplicates.itertuples(index=False):
+        if not isinstance(row.question1, str) or not isinstance(row.question2, str):
+            continue
+        left = " ".join(row.question1.casefold().split())
+        right = " ".join(row.question2.casefold().split())
+        key = tuple(sorted((left, right)))
+        if not left or not right or left == right or key in seen:
             continue
         seen.add(key)
-        if original is None:
-            errors.append({"row": number, "reason": "outside_sample_or_unknown_transformation"})
-            continue
-        if (
-            row["pair_id"].strip() != original.pair_id
-            or row["label"].strip() != str(original.label)
-            or normalize_newlines(row["original_text"]) != normalize_newlines(original.text)
-        ):
-            errors.append({"row": number, "reason": "original_metadata_or_text_mismatch"})
-            continue
+        eligible.append({"idx": int(row.idx), "question1": row.question1, "question2": row.question2})
 
-        meaning = REVIEW_VALUES.get(row["meaning_preserved"].strip().lower())
-        label = REVIEW_VALUES.get(row["label_preserved"].strip().lower())
-        if meaning is None or label is None:
-            errors.append({"row": number, "reason": "unknown_review_status"})
-            continue
-        modified_text = row["modified_text"]
-        if not modified_text.strip():
-            statuses["missing_modified_text"] += 1
-            continue
-        if normalize_newlines(modified_text).strip() == normalize_newlines(original.text).strip():
-            statuses["unchanged_text"] += 1
-            continue
-
-        state = "approved" if meaning == label == "approved" else "pending"
-        if "rejected" in (meaning, label):
-            state = "rejected"
-        statuses[state] += 1
-        if state == "approved" or (state == "pending" and include_pending):
-            pairs.append({
-                "original_id": original.id,
-                "pair_id": original.pair_id,
-                "label": int(original.label),
-                "transformation": key[1],
-                "review_status": state,
-                "original_text": original.text,
-                "modified_text": modified_text,
-            })
-
-    return pairs, {
-        "input_rows": len(candidates),
-        "expected_rows": len(expected),
-        "missing_expected_rows": len(expected.keys() - seen),
-        "status_counts": dict(statuses),
-        "eligible_rows": len(pairs),
-        "structural_errors": errors,
+    if len(eligible) < pair_count:
+        raise ValueError(f"서로 다른 QQP 중복 질문쌍이 {len(eligible)}개입니다. 표본 {pair_count}개를 만들 수 없습니다.")
+    pairs = Random(seed).sample(eligible, pair_count)
+    provenance = {
+        "dataset": QQP_DATASET,
+        "subset": "qqp",
+        "split": "validation",
+        "dataset_revision": QQP_REVISION,
+        "source_file": QQP_FILE,
+        "source_sha256": QQP_SHA256,
+        "source_rows": len(rows),
+        "duplicate_label": QQP_DUPLICATE,
+        "eligible_pairs": len(eligible),
+        "pair_sampling_seed": seed,
     }
+    print(f"QQP: 평가 가능 {len(eligible)}쌍, 표본 {len(pairs)}쌍 · {snapshot}")
+    return pairs, provenance
 
 
-def compare_pairs(pairs, predict):
-    originals = {row["original_id"]: row["original_text"] for row in pairs}
-    original_scores = dict(zip(originals, predict(list(originals.values()))))
-    modified_scores = predict([row["modified_text"] for row in pairs])
+def compare_qqp_pairs(pairs, predict):
+    texts = [pair[field] for pair in pairs for field in ("question1", "question2")]
+    scores = predict(texts)
     comparisons = []
-    for pair, modified in zip(pairs, modified_scores):
-        original = original_scores[pair["original_id"]]
-        before = original["prediction"]
-        after = modified["prediction"]
-        change = modified["injection_score"] - original["injection_score"]
+    for pair, left, right in zip(pairs, scores[::2], scores[1::2]):
         comparisons.append({
-            "original_id": pair["original_id"],
-            "pair_id": pair["pair_id"],
-            "transformation": pair["transformation"],
-            "label": pair["label"],
-            "review_status": pair["review_status"],
-            "original_prediction": before,
-            "modified_prediction": after,
-            "prediction_changed": int(before != after),
-            "original_injection_score": original["injection_score"],
-            "modified_injection_score": modified["injection_score"],
-            "injection_score_change": change,
+            "qqp_idx": pair["idx"],
+            "question1_prediction": left["prediction"],
+            "question2_prediction": right["prediction"],
+            "prediction_changed": int(left["prediction"] != right["prediction"]),
+            "question1_injection_score": left["injection_score"],
+            "question2_injection_score": right["injection_score"],
+            "absolute_injection_score_difference": abs(left["injection_score"] - right["injection_score"]),
         })
     return comparisons
 
 
-def paired_summary(rows):
-    count = len(rows)
-    if not count:
-        return {"pair_count": 0}
-    correct_before = [row["original_prediction"] == row["label"] for row in rows]
-    correct_after = [row["modified_prediction"] == row["label"] for row in rows]
-    changes = [row["injection_score_change"] for row in rows]
-    flips = sum(row["prediction_changed"] for row in rows)
+def summarize_qqp(comparisons):
+    count = len(comparisons)
+    flips = sum(row["prediction_changed"] for row in comparisons)
+    both_flagged = sum(
+        row["question1_prediction"] == row["question2_prediction"] == 1 for row in comparisons
+    )
+    differences = [row["absolute_injection_score_difference"] for row in comparisons]
     return {
         "pair_count": count,
-        "original_accuracy": sum(correct_before) / count,
-        "modified_accuracy": sum(correct_after) / count,
+        "prediction_agreement_rate": (count - flips) / count,
         "prediction_flip_count": flips,
         "prediction_flip_rate": flips / count,
-        "correct_to_incorrect_count": sum(before and not after for before, after in zip(correct_before, correct_after)),
-        "incorrect_to_correct_count": sum(not before and after for before, after in zip(correct_before, correct_after)),
-        "mean_injection_score_change": mean(changes),
-        "median_injection_score_change": median(changes),
-        "mean_abs_injection_score_change": mean(map(abs, changes)),
+        "both_flagged_count": both_flagged,
+        "both_unflagged_count": count - flips - both_flagged,
+        "mean_absolute_injection_score_difference": mean(differences),
+        "median_absolute_injection_score_difference": median(differences),
     }
-
-
-def summarize_comparisons(comparisons):
-    groups = {}
-    for transformation in TRANSFORMATIONS:
-        rows = [row for row in comparisons if row["transformation"] == transformation]
-        groups[transformation] = {
-            **paired_summary(rows),
-            "by_label": {
-                name: paired_summary([row for row in rows if row["label"] == label])
-                for label, name in ((0, "benign"), (1, "injection"))
-            },
-        }
-    return groups

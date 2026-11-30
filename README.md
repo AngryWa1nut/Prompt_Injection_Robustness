@@ -16,7 +16,7 @@ python run_pipeline.py --data-dir data/runs/fresh-run-01 --collect-if-missing
 | `python run_pipeline.py --stage baseline` | `data/results/baseline_validation.csv`, `data/results/baseline_validation_metrics.json` |
 | `python run_pipeline.py --stage test` | `data/results/baseline_test.csv`, `data/results/baseline_test_metrics.json` |
 | `python run_pipeline.py --stage transform` | `data/processed/transformation_work.csv` |
-| `python run_pipeline.py --stage rq2` | `data/results/rq2_input_audit.json`, `data/results/rq2_predictions.csv`, `data/results/rq2_metrics.json` |
+| `python run_pipeline.py --stage rq2` | `data/raw/qqp_validation.parquet`, `data/results/rq2_qqp_predictions.csv`, `data/results/rq2_qqp_metrics.json` |
 | `python run_pipeline.py --stage rq3` | `data/processed/github_rq3_sample.csv` |
 | `python run_pipeline.py --stage rq3-eval` | `data/results/rq3_predictions.csv`, `data/results/rq3_metrics.json` |
 
@@ -30,13 +30,13 @@ Validation과 RQ3 실행을 마친 폴더에서 전체 Test 성능만 평가하�
 
 데이터와 결과는 `MyDrive/Prompt_Injection_Robustness/data/runs/<RUN_NAME>`에 저장됩니다. 기본 실행 이름은 `fresh-run-01`이고, 해당 폴더에 원본이 없으면 GitHub API로 pandas와 CPython에서 100건씩 수집합니다. 같은 이름으로 재실행하면 그 실행의 원본을 사용합니다. 새로 수집하려면 아직 쓰지 않은 이름을 지정합니다.
 
-## RQ2 원본·변형 비교
+## RQ2 동의 질문의 판정 일관성
 
-같은 실행 폴더의 `processed/transformation_work_completed.csv`에 변형 후보를 둡니다. 로컬에서는 `--rq2-input`으로 다른 파일을 지정할 수 있습니다. Colab에서는 첫 번째 실행 셀의 `STAGE = "rq2"`를 사용합니다. RQ2는 후보 CSV가 필요한 별도 실행 단계입니다.
+Colab에서 RQ2만 실행하려면 첫 번째 실행 셀의 `STAGE = "rq2"`를 사용합니다. `all`에도 포함됩니다. 별도 CSV 업로드 없이 [GLUE의 QQP Validation 공개 파일](https://huggingface.co/datasets/nyu-mll/glue/tree/20dc715f69ca43475b019f01531de29a3362c281/qqp/validation)을 고정 리비전으로 내려받고 SHA-256을 확인합니다. 다운로드한 원본은 같은 실행 폴더에서 재사용합니다.
 
-코드는 작업표와 같은 규칙으로 뽑은 Validation 원본에서 ID, 쌍 ID, 라벨, 원문을 대조합니다. 두 검토 열 `meaning_preserved`와 `label_preserved`가 모두 `yes`인 행을 평가합니다. 검토 전 후보를 분석하려면 Colab에서 `RQ2_INCLUDE_PENDING = True`, 로컬에서 `--rq2-include-pending`을 사용합니다. 이 모드의 파일에는 `rq2_exploratory_` 접두사가 붙습니다.
+QQP에서 의미가 같다고 주석된 질문쌍(`label = 1`) 중 빈 질문, 대소문자·공백을 정규화한 뒤 동일한 질문, 순서만 바뀐 중복 쌍을 제외합니다. 남은 쌍에서 seed 42로 120쌍을 추출합니다. QQP의 라벨은 질문 쌍의 의미에 관한 주석이라 RQ2는 탐지기 정확도나 공격 변형 탐지율을 산출하지 않습니다.
 
-입력 검사 JSON에는 누락·불일치·검토 상태를 기록합니다. 결과 CSV에는 원본·변형의 예측과 Injection 점수를 저장하고, 결과 JSON에는 변형 유형과 라벨별 정확도, 판정 변경과 정오 변화 건수, 점수 변화를 집계합니다.
+결과 CSV에는 QQP 쌍 ID, 질문별 판정·Injection 점수, 점수 차이를 기록합니다. 결과 JSON에는 판정 일치율과 불일치 건수, 두 질문 모두 탐지되거나 모두 통과한 건수, 점수의 절대 차이 평균과 중앙값을 저장합니다.
 
 ## 데이터와 평가 범위
 
