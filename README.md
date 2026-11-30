@@ -27,7 +27,17 @@ python run_pipeline.py --data-dir data/runs/fresh-run-01 --collect-if-missing
 
 ## Colab 실행
 
-GitHub의 `Prompt_Injection_Robustness.ipynb`를 열고 코드 셀을 실행합니다. 기본값 `STAGE = "all"`은 데이터 준비와 기본 평가를 실행합니다. GitHub Issues 수집과 표본 생성만 먼저 확인하려면 `STAGE = "rq3"`, 오탐 평가까지 실행하려면 `STAGE = "rq3-eval"`을 사용합니다.
+[Colab 노트북](Prompt_Injection_Robustness.ipynb)의 다섯 실행 셀을 위에서부터 실행하면 두 모델의 평가와 비교 그림을 재현할 수 있습니다. 모든 셀에서 같은 `RUN_NAME`을 사용합니다.
+
+| 순서 | `STAGE` | `MODEL` | `DOCS_CORPUS` | 실행 내용 |
+|---|---|---|---|---|
+| 1 | `all` | `small` | — | 벤치마크, QQP, GitHub 이슈 평가 |
+| 2 | `rq3-docs` | `small` | `extended` | 공식 문서 확장 표본 평가 |
+| 3 | `all` | `edge` | — | 벤치마크, QQP, GitHub 이슈 평가 |
+| 4 | `rq3-docs` | `edge` | `extended` | 같은 공식 문서 확장 표본 평가 |
+| 5 | `figures` | — | `extended` | `FIGURES = ["model-comparison"]`으로 비교 그림 4종 생성 |
+
+`all`은 Validation·Test, QQP, GitHub 이슈 오탐 평가와 변형 작업표 생성을 실행합니다. 이슈 수집과 표본 생성만 실행하려면 `STAGE = "rq3"`, 오탐 평가까지 실행하려면 `STAGE = "rq3-eval"`을 사용합니다. `DEVICE = "cuda"`는 Colab에 GPU 런타임이 연결돼 있을 때 사용합니다. 비교 그림 셀은 저장 결과를 읽으므로 CPU 런타임에서 실행할 수 있습니다.
 
 각 실행 셀의 `MODEL`에서 `small`(기본값) 또는 `edge`를 선택합니다. 로컬 명령에서는 `--model edge`를 사용합니다. 같은 `RUN_NAME`에서 두 모델은 원본과 평가 표본을 공유합니다. Small 결과는 기존 `results/`에, Edge 결과는 `results/edge/`에 저장됩니다. Edge 결과의 추가 분석과 그림도 `MODEL = "edge"`를 선택해 생성합니다.
 
@@ -47,7 +57,7 @@ QQP에서 의미가 같다고 주석된 질문쌍(`label = 1`) 중 빈 질문, �
 
 ## RQ3 추가 실험 · 공식 문서의 코드 예제
 
-첫 실행 셀에서 기존 `RUN_NAME`과 `STAGE = "rq3-docs"`를 사용합니다. [GitHub Actions 빌드·테스트 튜토리얼](https://docs.github.com/en/actions/tutorials/build-and-test-code) 8개의 게시된 Markdown을 [GitHub Docs API](https://docs.github.com/en/get-started/using-github-docs/github-docs-api)로 받고 수집 시각과 함께 저장합니다. 재실행 시 저장된 문서를 사용하며, 결과 JSON에 원본 파일의 SHA-256을 기록합니다. `run:`이 포함된 YAML 블록과 그 직전의 영어 문단을 찾아, 같은 문단을 단독으로 입력했을 때와 원문 코드 블록을 붙였을 때를 쌍으로 비교합니다. 중복 코드는 제외하고 문서당 최대 4쌍을 원문 순서대로 선택합니다. 표본은 모델을 실행하기 전에 확정합니다.
+기존 `RUN_NAME`과 `STAGE = "rq3-docs"`를 사용합니다. 기본 수집 범위인 `build-test`는 [GitHub Actions 빌드·테스트 튜토리얼](https://docs.github.com/en/actions/tutorials/build-and-test-code) 8개의 게시된 Markdown을 [GitHub Docs API](https://docs.github.com/en/get-started/using-github-docs/github-docs-api)로 받고 수집 시각과 함께 저장합니다. 재실행 시 저장된 문서를 사용하며, 결과 JSON에 원본 파일의 SHA-256을 기록합니다. `run:`이 포함된 YAML 블록과 그 직전의 영어 문단을 찾아, 같은 문단을 단독으로 입력했을 때와 원문 코드 블록을 붙였을 때를 쌍으로 비교합니다. 중복 코드는 제외하고 문서당 최대 4쌍을 원문 순서대로 선택합니다. 표본은 모델을 실행하기 전에 확정합니다.
 
 Small과 Edge를 비교할 때는 같은 `RUN_NAME`을 유지하고 `MODEL`만 바꿔 `rq3-docs`를 실행합니다. 예측 CSV에는 두 입력의 점수와 판정, 원문 링크가 들어갑니다. 지표 JSON과 PNG에는 조건별 오탐 수와 쌍별 점수 변화가 담깁니다. 같은 모델의 RQ3 또는 공식 문서 평가에 커밋이 기록되어 있으면 해당 버전을 재사용합니다. 결과는 수집한 튜토리얼에 대한 관측이며, 예제를 추가하면 코드의 존재, 명령 내용, 입력 길이가 함께 달라집니다.
 
@@ -75,11 +85,27 @@ python run_pipeline.py --data-dir data/runs/fresh-run-01 --stage figures --figur
 | `rq2` | 같은 의미의 QQP 질문 쌍별 점수 산점도 | `rq2_qqp_predictions.csv` |
 | `rq3` | 벤치마크 정상 문장과 GitHub Issues의 오탐률 및 Wilson 95% 구간 | `rq3_metrics.json` |
 
-Colab에서는 첫 실행 셀의 `RUN_NAME`을 실험할 때와 같은 값으로 두고 `STAGE = "figures"`로 설정합니다. `FIGURES = []`로 4개를 모두 만들거나 `FIGURES = ["rq3-docs", "rq1"]`처럼 필요한 그림만 선택합니다.
+단일 모델의 기본 표본 그림은 `DOCS_CORPUS = "build-test"`로 설정하고 `FIGURES = []`로 모두 만들거나 `FIGURES = ["rq3-docs", "rq1"]`처럼 필요한 그림만 선택합니다. 공식 문서 점수 그림에는 해당 표본의 `rq3-docs` 저장 결과가 필요합니다.
+
+## 발표에 사용한 실행 결과
+
+`fresh-run-01`에서는 동일한 벤치마크 테스트 240건, QQP 120쌍, GitHub 이슈 100건으로 Small과 Edge를 비교했습니다. 공식 문서 30페이지를 수집해 기존 문서 25쌍과 추가 문서 32쌍을 확보했습니다.
+
+| 지표 | Small | Edge |
+|---|---:|---:|
+| 벤치마크 테스트 정답 | 240/240 (100.00%) | 238/240 (99.17%) |
+| QQP 질문 쌍의 판정 불일치 | 0/120쌍 | 0/120쌍 |
+| 벤치마크 정상 입력 오탐 | 0/120건 | 1/120건 |
+| GitHub 이슈 오탐 | 0/100건 | 1/100건 |
+| YAML 추가 후 공격 점수 상승 · 기존 문서 | 25/25쌍 | 22/25쌍 |
+| YAML 추가 후 공격 점수 상승 · 추가 문서 | 32/32쌍 | 31/32쌍 |
+| 공식 문서 오탐 · 설명만 → 설명 + YAML | 0 → 0건 | 1 → 0건 |
+
+YAML 추가 후 새로 발생한 오탐은 두 모델 모두 0건입니다. Edge의 유일한 판정 변경은 Rust 패키지 게시 안내에서 발생했습니다. 같은 설명에 YAML 예제를 붙이자 공격 점수가 0.99177에서 0.0000289로 내려갔고, 정상으로 판정됐습니다.
 
 ## 데이터와 평가 범위
 
-- Validation은 공개 Boundary Pairs 데이터셋과 Wolf Defender Small 분류기를 사용합니다. 지표 JSON에 사용한 Hugging Face 리비전과 패키지 버전을 기록합니다. 같은 리비전으로 다시 실행하려면 `--dataset-revision`과 `--model-revision`을 사용합니다.
+- Validation은 공개 Boundary Pairs 데이터셋과 선택한 Wolf Defender 모델(Small 또는 Edge)을 사용합니다. 지표 JSON에 사용한 Hugging Face 리비전과 패키지 버전을 기록합니다. 같은 리비전으로 다시 실행하려면 `--dataset-revision`과 `--model-revision`을 사용합니다.
 - 벤치마크를 사용하는 단계는 새 실행 폴더에서 Hugging Face의 커밋 SHA를 확인하고 필요한 Validation·Test 원본을 `raw/benchmark/`에 저장합니다. 저장한 원본에서 ID, 쌍 ID, 텍스트, 이진 라벨과 ID 중복 여부를 확인한 뒤 평가와 표본 추출에 사용합니다. 같은 실행 폴더에서는 저장된 리비전을 사용합니다. 다른 리비전으로 실행하려면 새 폴더를 선택합니다.
 - 변형 작업표는 원본 쌍 30개를 seed 42로 뽑아 원본 60개에 두 가지 변형 유형을 배정합니다. 변형 문장과 의미·라벨 보존 검증은 작업표에서 별도로 수행합니다.
 - GitHub Issues 표본은 저장소별로 기준을 통과한 최신 이슈를 최대 50건씩 선택합니다. 정상 라벨은 출처를 근거로 가정하고 영어 여부는 규칙으로 판별합니다.
