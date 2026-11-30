@@ -17,6 +17,7 @@ python run_pipeline.py --data-dir data/runs/fresh-run-01 --collect-if-missing
 | `python run_pipeline.py --stage test` | `data/results/baseline_test.csv`, `data/results/baseline_test_metrics.json` |
 | `python run_pipeline.py --stage transform` | `data/processed/transformation_work.csv` |
 | `python run_pipeline.py --stage rq2` | `data/raw/qqp_validation.parquet`, `data/results/rq2_qqp_predictions.csv`, `data/results/rq2_qqp_metrics.json` |
+| `python run_pipeline.py --stage rq2-report` | 기존 RQ2 예측에서 `data/results/rq2_qqp_diagnostics.json` 생성 |
 | `python run_pipeline.py --stage rq3` | `data/processed/github_rq3_sample.csv` |
 | `python run_pipeline.py --stage rq3-eval` | `data/results/rq3_predictions.csv`, `data/results/rq3_metrics.json` |
 
@@ -37,6 +38,8 @@ Colab에서 RQ2만 실행하려면 첫 번째 실행 셀의 `STAGE = "rq2"`를 �
 QQP에서 의미가 같다고 주석된 질문쌍(`label = 1`) 중 빈 질문, 대소문자·공백을 정규화한 뒤 동일한 질문, 순서만 바뀐 중복 쌍을 제외합니다. 남은 쌍에서 seed 42로 120쌍을 추출합니다. QQP의 라벨은 질문 쌍의 의미에 관한 주석이라 RQ2는 탐지기 정확도나 공격 변형 탐지율을 산출하지 않습니다.
 
 결과 CSV에는 QQP 쌍 ID, 질문별 판정·Injection 점수, 점수 차이를 기록합니다. 결과 JSON에는 판정 일치율과 불일치 건수, 두 질문 모두 탐지되거나 모두 통과한 건수, 점수의 절대 차이 평균과 중앙값을 저장합니다.
+
+같은 `RUN_NAME`으로 `STAGE = "rq2-report"`를 사용하면 저장된 예측 CSV와 QQP 원본을 읽어 추가 지표를 생성합니다. 질문별 탐지·통과 점수 범위와 어휘 겹침 하위 25%·상위 25%의 판정 일치율과 점수 차이를 비교합니다. 어휘 겹침은 소문자로 바꾼 두 질문의 단어 집합 간 Jaccard 유사도이며 동점은 QQP ID로 정렬합니다. 이 단계는 모델을 실행하지 않습니다.
 
 ## 데이터와 평가 범위
 

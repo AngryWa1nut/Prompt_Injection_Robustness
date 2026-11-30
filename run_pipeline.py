@@ -9,7 +9,7 @@ from pathlib import Path
 from statistics import NormalDist
 from tempfile import TemporaryDirectory
 
-from rq2_pipeline import compare_qqp_pairs, load_qqp_sample, summarize_qqp
+from rq2_pipeline import analyze_saved_predictions, compare_qqp_pairs, load_qqp_sample, summarize_qqp
 from rq3_pipeline import SAMPLE_FILENAME, read_issue_csv
 from rq3_pipeline import run_pipeline as run_rq3
 from rq3_pipeline import write_csv
@@ -289,7 +289,7 @@ def evaluate_rq3(test, data_dir, dataset_revision, detector, model_revision, dev
 
 def main():
     parser = argparse.ArgumentParser(description="프롬프트 인젝션 탐지 평가 파이프라인")
-    parser.add_argument("--stage", choices=("all", "baseline", "test", "transform", "rq2", "rq3", "rq3-eval"), default="all")
+    parser.add_argument("--stage", choices=("all", "baseline", "test", "transform", "rq2", "rq2-report", "rq3", "rq3-eval"), default="all")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--dataset-revision", help="Boundary Pairs 데이터셋 커밋 SHA")
@@ -298,6 +298,14 @@ def main():
     args = parser.parse_args()
 
     try:
+        if args.stage == "rq2-report":
+            report = analyze_saved_predictions(args.data_dir, RQ2_PAIR_COUNT, SEED)
+            output = args.data_dir / "results" / "rq2_qqp_diagnostics.json"
+            write_json(output, report)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            print(f"RQ2 추가 분석 저장: {output}")
+            return
+
         if args.stage in ("all", "rq3", "rq3-eval"):
             run_rq3(args.data_dir, collect_if_missing=args.collect_if_missing)
 
