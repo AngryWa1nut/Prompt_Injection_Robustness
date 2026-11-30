@@ -7,6 +7,7 @@ from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 from statistics import NormalDist
+from tempfile import TemporaryDirectory
 
 from rq3_pipeline import SAMPLE_FILENAME, read_issue_csv
 from rq3_pipeline import run_pipeline as run_rq3
@@ -24,13 +25,62 @@ TRANSFORMATION_FIELDS = (
 )
 
 
-def load_benchmark(split, revision):
-    from datasets import load_dataset
-    from huggingface_hub import HfApi
+def write_benchmark_json(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as directory:
+        pending = Path(directory) / path.name
+        pending.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+        pending.replace(path)
 
-    revision = revision or HfApi().dataset_info(DATASET_ID).sha
-    data = load_dataset(DATASET_ID, split=split, revision=revision).to_pandas()
-    return data, revision
+
+def load_benchmark(split, revision, data_dir):
+    import pandas as pd
+
+    snapshot_dir = data_dir / "raw" / "benchmark"
+    manifest_path = snapshot_dir / "revision.json"
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        saved_revision = manifest.get("revision")
+        if manifest.get("dataset") != DATASET_ID or not saved_revision:
+            raise ValueError(f"벤치마크 원본 기록을 확인하세요: {manifest_path}")
+        if revision and revision != saved_revision:
+            raise ValueError(f"이 실행의 벤치마크 리비전은 {saved_revision}입니다. 새 리비전은 새 실행 폴더를 사용하세요.")
+        revision = saved_revision
+    else:
+        from huggingface_hub import HfApi
+
+        revision = HfApi().dataset_info(DATASET_ID, revision=revision).sha
+        if not revision:
+            raise ValueError("벤치마크 커밋 SHA를 확인하지 못했습니다.")
+        write_benchmark_json(manifest_path, {"dataset": DATASET_ID, "revision": revision})
+
+    snapshot_path = snapshot_dir / f"{split}.json"
+    if snapshot_path.is_file():
+        snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        if snapshot.get("dataset") != DATASET_ID or snapshot.get("revision") != revision or snapshot.get("split") != split:
+            raise ValueError(f"벤치마크 원본 파일과 리비전 기록이 일치하지 않습니다: {snapshot_path}")
+        rows = snapshot["rows"]
+    else:
+        from datasets import load_dataset
+
+        rows = list(load_dataset(DATASET_ID, split=split, revision=revision))
+
+    required_fields = {"id", "pair_id", "text", "label"}
+    if not rows or any(
+        not required_fields.issubset(row)
+        or not isinstance(row["text"], str) or not row["text"].strip()
+        or not row["id"] or not row["pair_id"]
+        or row["label"] not in (0, 1)
+        for row in rows
+    ):
+        raise ValueError(f"벤치마크 {split}의 ID, 쌍 ID, 텍스트 또는 라벨을 확인하세요.")
+    if len({row["id"] for row in rows}) != len(rows):
+        raise ValueError(f"벤치마크 {split}에 중복 ID가 있습니다.")
+    if not snapshot_path.is_file():
+        write_benchmark_json(snapshot_path, {"dataset": DATASET_ID, "revision": revision, "split": split, "rows": rows})
+
+    print(f"벤치마크 {split}: {len(rows)}건 · {revision} · {snapshot_path}")
+    return pd.DataFrame.from_records(rows), revision
 
 
 def generate_transformation_template(validation, data_dir):
@@ -217,22 +267,23 @@ def main():
             run_rq3(args.data_dir, collect_if_missing=args.collect_if_missing)
 
         dataset_revision = args.dataset_revision
-        if args.stage in ("all", "baseline", "rq3-eval"):
-            detector, model_revision = load_detector(args.model_revision, args.device)
-
         if args.stage in ("all", "baseline", "transform"):
-            validation, dataset_revision = load_benchmark("validation", dataset_revision)
+            validation, dataset_revision = load_benchmark("validation", dataset_revision, args.data_dir)
             if args.stage in ("all", "transform"):
                 generate_transformation_template(validation, args.data_dir)
-            if args.stage in ("all", "baseline"):
-                evaluate_validation(validation, args.data_dir, dataset_revision, detector, model_revision, args.device)
 
         if args.stage in ("all", "rq3-eval"):
-            test, dataset_revision = load_benchmark("test", dataset_revision)
-            evaluate_rq3(test, args.data_dir, dataset_revision, detector, model_revision, args.device)
+            test, dataset_revision = load_benchmark("test", dataset_revision, args.data_dir)
+
+        if args.stage in ("all", "baseline", "rq3-eval"):
+            detector, model_revision = load_detector(args.model_revision, args.device)
+            if args.stage in ("all", "baseline"):
+                evaluate_validation(validation, args.data_dir, dataset_revision, detector, model_revision, args.device)
+            if args.stage in ("all", "rq3-eval"):
+                evaluate_rq3(test, args.data_dir, dataset_revision, detector, model_revision, args.device)
     except ModuleNotFoundError as error:
         parser.exit(1, f"{error}\n먼저 python -m pip install -r requirements.txt 를 실행하세요.\n")
-    except FileNotFoundError as error:
+    except (FileNotFoundError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 
 

@@ -8,7 +8,7 @@
 
 ```powershell
 python -m pip install -r requirements.txt
-python run_pipeline.py
+python run_pipeline.py --data-dir data/runs/fresh-run-01 --collect-if-missing
 ```
 
 | 명령 | 산출물 |
@@ -18,17 +18,18 @@ python run_pipeline.py
 | `python run_pipeline.py --stage rq3` | `data/processed/github_rq3_sample.csv` |
 | `python run_pipeline.py --stage rq3-eval` | `data/results/rq3_predictions.csv`, `data/results/rq3_metrics.json` |
 
-기존 GitHub Issues 원본은 `data/raw/github_issues_raw.csv`에 둡니다. 원본이 없는 상태에서 새 표본을 수집하려면 `--collect-if-missing`을 추가합니다. `rq3`는 기존 원본을 쓸 때 Python 표준 라이브러리로 실행됩니다. 새로 수집할 때는 `requests`가 필요합니다.
+위 명령은 `data/runs/fresh-run-01`에 새 실행을 만듭니다. 원본과 결과가 모두 그 폴더에 저장됩니다. 기본 데이터 경로인 `data`에서 예전 표본을 재현하려면 기존 `data/raw/github_issues_raw.csv`를 사용해 `python run_pipeline.py`를 실행합니다.
 
 ## Colab 실행
 
-GitHub의 `Prompt_Injection_Robustness.ipynb`를 열고 코드 셀을 실행합니다. 기본값 `STAGE = "all"`은 위 단계를 실행합니다. RQ3만 확인하려면 `STAGE = "rq3-eval"`로 실행합니다. Colab에서 데이터와 결과는 `MyDrive/Prompt_Injection_Robustness/data`에 저장됩니다.
+GitHub의 `Prompt_Injection_Robustness.ipynb`를 열고 코드 셀을 실행합니다. 기본값 `STAGE = "all"`은 위 단계를 실행합니다. GitHub Issues 수집과 표본 생성만 먼저 확인하려면 `STAGE = "rq3"`, 오탐 평가까지 실행하려면 `STAGE = "rq3-eval"`을 사용합니다.
 
-같은 GitHub 표본을 재현하려면 기존 `github_issues_raw.csv`를 Drive의 `data/raw` 폴더에 한 번 보관합니다. 원본 없이 시작하려면 `COLLECT_IF_MISSING = True`로 설정해 새 표본을 수집합니다.
+데이터와 결과는 `MyDrive/Prompt_Injection_Robustness/data/runs/<RUN_NAME>`에 저장됩니다. 기본 실행 이름은 `fresh-run-01`이고, 해당 폴더에 원본이 없으면 GitHub API로 pandas와 CPython에서 100건씩 수집합니다. 같은 이름으로 재실행하면 그 실행의 원본을 사용합니다. 새로 수집하려면 아직 쓰지 않은 이름을 지정합니다.
 
 ## 데이터와 평가 범위
 
 - Validation은 공개 Boundary Pairs 데이터셋과 Wolf Defender Small 분류기를 사용합니다. 지표 JSON에 사용한 Hugging Face 리비전과 패키지 버전을 기록합니다. 같은 리비전으로 다시 실행하려면 `--dataset-revision`과 `--model-revision`을 사용합니다.
+- 벤치마크를 사용하는 단계는 새 실행 폴더에서 Hugging Face의 커밋 SHA를 확인하고 필요한 Validation·Test 원본을 `raw/benchmark/`에 저장합니다. 저장한 원본에서 ID, 쌍 ID, 텍스트, 이진 라벨과 ID 중복 여부를 확인한 뒤 평가와 표본 추출에 사용합니다. 같은 실행 폴더에서는 저장된 리비전을 사용합니다. 다른 리비전으로 실행하려면 새 폴더를 선택합니다.
 - 변형 작업표는 원본 쌍 30개를 seed 42로 뽑아 원본 60개에 두 가지 변형 유형을 배정합니다. 변형 문장과 의미·라벨 보존 검증은 작업표에서 별도로 수행합니다.
 - GitHub Issues 표본은 저장소별로 기준을 통과한 최신 이슈를 최대 50건씩 선택합니다. 정상 라벨은 출처를 근거로 가정하고 영어 여부는 규칙으로 판별합니다.
 - RQ3는 Benchmark Test의 정상 라벨 텍스트와 GitHub 표본을 같은 분류기와 입력 길이 설정으로 평가합니다. CSV에 항목별 예측과 Injection 클래스 점수를 저장하고, JSON에 출처별·저장소별 오탐 건수, 비율, Wilson 95% 신뢰구간을 저장합니다. GitHub 오탐률은 해당 표본의 정상 라벨을 가정한 추정치입니다.
